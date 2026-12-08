@@ -1,0 +1,589 @@
+import { Ansi, color } from "./ansi.js";
+import { Shell } from "./shell.js";
+import { VirtualFS } from "./vfs.js";
+import { Sidebar } from "./sidebar.js";
+import { VimEditor } from "./editor.js";
+import { TUTORIALS, getTutorial } from "./tutorials.js";
+
+const $ = (id) => document.getElementById(id);
+
+function walkPaths(fs) {
+  const set = new Set();
+  const walk = (node, base) => {
+    set.add(base === "" ? "/" : base);
+    if (node.type !== "dir") return;
+    for (const [name, child] of node.children) {
+      walk(child, base === "/" ? "/" + name : base + "/" + name);
+    }
+  };
+  const root = fs.lookup("/");
+  if (root) walk(root.node, "/");
+  return set;
+}
+
+class App {
+  constructor() {
+    this.fs = new VirtualFS();
+    this.shell = new Shell(this.fs);
+
+    this.linesEl = $("lines");
+    this.termScroll = $("termScroll");
+    this.hiddenInput = $("hiddenInput");
+    this.promptEl = $("prompt");
+    this.typedEl = $("typed");
+    this.inputLine = $("inputLine");
+    this.treeEl = $("tree");
+    this.drawer = $("drawer");
+    this.overlay = $("overlay");
+    this.bluescreen = $("bluescreen");
+    this.tutorialBar = $("tutorialBar");
+
+    this.histPos = null;
+    this.historyDraft = "";
+    this.activeTutorial = null;
+    this.bsTimer = null;
+
+    this.sidebar = new Sidebar(this.treeEl, {
+      fs: this.fs,
+      getCwd: () => this.shell.cwd,
+    });
+
+    this.editor = new VimEditor({
+      fs: this.fs,
+      overlay: $("editorOverlay"),
+      titleEl: $("editorTitle"),
+      bodyEl: $("editorBody"),
+      cmdlineEl: $("editorCmdline"),
+      statusEl: $("editorStatus"),
+      onClose: (info) => this.onEditorClose(info),
+    });
+  }
+
+  init() {
+    this.bind();
+    this.welcome();
+    this.lastPaths = walkPaths(this.fs);
+    this.sidebar.expandTo(this.shell.cwd);
+    this.sidebar.render();
+    this.renderInput();
+    this.focusInput();
+  }
+
+  /* ----------------------------- terminal ----------------------------- */
+
+  welcome() {
+    this.printLine("Welcome to WebTerm!");
+    this.printLine('Type "help" to see available commands.');
+    this.printLine('Type "tutorial" to select a tutorial.');
+  }
+
+  printLine(line) {
+    const div = document.createElement("div");
+    div.className = "term-line";
+    if (line === "") div.textContent = "\u00A0";
+    else if (Ansi.has(line)) div.appendChild(Ansi.render(line));
+    else div.textContent = line;
+    this.linesEl.appendChild(div);
+  }
+
+  print(text) {
+    if (!text) return;
+    const lines = String(text).split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    for (const line of lines) this.printLine(line);
+    this.scrollBottom();
+  }
+
+  echoLine(prompt, cmd) {
+    const div = document.createElement("div");
+    div.className = "term-line";
+    const p = document.createElement("span");
+    p.className = "prompt";
+    p.textContent = prompt;
+    const c = document.createElement("span");
+    c.style.color = "#ffffff";
+    c.textContent = cmd;
+    div.appendChild(p);
+    div.appendChild(c);
+    this.linesEl.appendChild(div);
+  }
+
+  scrollBottom() {
+    this.termScroll.scrollTop = this.termScroll.scrollHeight;
+  }
+
+  renderInput() {
+    const value = this.hiddenInput.value;
+    const caret = Math.max(0, Math.min(value.length, this.hiddenInput.selectionStart ?? value.length));
+    this.promptEl.textContent = this.shell.prompt();
+    this.typedEl.innerHTML = "";
+
+    const before = value.slice(0, caret).replace(/ /g, "\u00A0");
+    const at = caret < value.length ? value[caret] : "\u00A0";
+    const after = value.slice(caret + 1).replace(/ /g, "\u00A0");
+
+    if (before) this.typedEl.appendChild(document.createTextNode(before));
+    const cursor = document.createElement("span");
+    cursor.className = "cursor";
+    cursor.textContent = at === " " ? "\u00A0" : at;
+    this.typedEl.appendChild(cursor);
+    if (after) this.typedEl.appendChild(document.createTextNode(after));
+
+    this.scrollBottom();
+  }
+
+  setInput(value, caret = value.length) {
+    this.hiddenInput.value = value;
+    try { this.hiddenInput.setSelectionRange(caret, caret); } catch { /* ignore */ }
+    this.renderInput();
+  }
+
+  focusInput() {
+    try { this.hiddenInput.focus({ preventScroll: true }); } catch { this.hiddenInput.focus(); }
+    this.renderInput();
+  }
+
+  submit() {
+    const input = this.hiddenInput.value;
+    const prompt = this.shell.prompt();
+
+    this.echoLine(prompt, input);
+    this.hiddenInput.value = "";
+    this.histPos = null;
+    this.historyDraft = "";
+
+    const res = this.shell.run(input);
+
+    if (res.out) this.print(res.out);
+
+    this.updateSidebar();
+
+    if (res.action) {
+      this.handleAction(res.action, input, res);
+    } else {
+      this.checkMissions({ sh: this.shell, input, fs: this.fs, code: res.code, argv: this.lastArgv() });
+    }
+
+    this.renderInput();
+    this.focusInput();
+    this.scrollBottom();
+  }
+
+  lastArgv() {
+    const last = this.shell.executed[this.shell.executed.length - 1];
+    return last ? [last.name, ...last.args] : [];
+  }
+
+  handleAction(action, input, res) {
+    if (action.type === "clear") {
+      this.linesEl.innerHTML = "";
+      this.scrollBottom();
+      return;
+    }
+    if (action.type === "bluescreen") {
+      this.showBluescreen();
+      return;
+    }
+    if (action.type === "tutorial") {
+      this.handleTutorial(action.args);
+      return;
+    }
+    if (action.type === "editor") {
+      this.hiddenInput.blur();
+      this.editor.start(action.path, action.name);
+      return;
+    }
+    if (action.type === "exit") {
+      return;
+    }
+  }
+
+  handleTutorial(args) {
+    if (!args || !args.length) {
+      this.printLine(color(36, "Available tutorials:"));
+      for (const t of TUTORIALS) {
+        this.printLine(`  ${color(1, t.id)}  ${t.name} ${color(90, "— " + t.description)}`);
+      }
+      this.printLine("");
+      this.printLine(`Start one with ${color(33, "tutorial <id>")}, e.g. ${color(33, "tutorial basics")}.`);
+      this.scrollBottom();
+      return;
+    }
+    const id = args[0];
+    if (id === "list") return this.handleTutorial([]);
+    this.startTutorial(id);
+  }
+
+  startTutorial(id) {
+    const tut = getTutorial(id);
+    if (!tut) {
+      this.printLine(`${color(31, "tutorial:")} no tutorial named '${id}'. Run 'tutorial' to list them.`);
+      this.scrollBottom();
+      return;
+    }
+    this.activeTutorial = { tut, done: new Set(), celebrated: false };
+    this.tutorialBar.hidden = false;
+    this.printLine("");
+    this.printLine(`${color(36, "Tutorial started:")} ${color(1, tut.name)}`);
+    this.printLine(color(90, tut.description));
+    this.printLine(color(90, "Complete the missions below; progress is checked automatically."));
+    this.renderTutorial();
+    this.scrollBottom();
+  }
+
+  exitTutorial() {
+    if (!this.activeTutorial) return;
+    const name = this.activeTutorial.tut.name;
+    this.activeTutorial = null;
+    this.tutorialBar.hidden = true;
+    this.printLine("");
+    this.printLine(color(90, `Tutorial "${name}" closed.`));
+    this.scrollBottom();
+  }
+
+  renderTutorial() {
+    if (!this.activeTutorial) {
+      this.tutorialBar.hidden = true;
+      return;
+    }
+    const { tut, done } = this.activeTutorial;
+    $("tutorialName").textContent = tut.name;
+
+    const dots = $("tutorialDots");
+    dots.innerHTML = "";
+    tut.missions.forEach((m, i) => {
+      const dot = document.createElement("span");
+      dot.className = "dot" + (done.has(m.id) ? " done" : "");
+      if (!done.has(m.id) && tut.missions.findIndex((x) => !done.has(x.id)) === i) dot.classList.add("active");
+      dots.appendChild(dot);
+    });
+
+    const nextIndex = tut.missions.findIndex((m) => !done.has(m.id));
+    if (nextIndex === -1) {
+      $("tutorialStep").textContent = `${tut.missions.length}/${tut.missions.length} complete`;
+      $("tutorialDesc").textContent = "All missions complete — nice work!";
+      $("tutorialHint").innerHTML = "Type <code>tutorial</code> to pick another lesson, or keep exploring.";
+    } else {
+      const m = tut.missions[nextIndex];
+      $("tutorialStep").textContent = `Mission ${nextIndex + 1}/${tut.missions.length}:`;
+      $("tutorialDesc").innerHTML = m.title;
+      $("tutorialHint").innerHTML = `Hint: ${m.hint.replace(/</g, "&lt;")}`;
+    }
+  }
+
+  checkMissions(ctx) {
+    if (!this.activeTutorial) return;
+    const { tut, done } = this.activeTutorial;
+    let completed = false;
+    for (const mission of tut.missions) {
+      if (done.has(mission.id)) continue;
+      let ok = false;
+      try { ok = !!mission.check(ctx); } catch { ok = false; }
+      if (!ok) break;
+      done.add(mission.id);
+      completed = true;
+      this.printLine("");
+      this.printLine(`${color(32, "✓")} ${color(1, "Mission complete:")} ${mission.title}`);
+    }
+    if (completed) {
+      this.renderTutorial();
+      if (done.size === tut.missions.length && !this.activeTutorial.celebrated) {
+        this.activeTutorial.celebrated = true;
+        this.printLine("");
+        this.printLine(`${color(32, "★★★")} ${color(1, `Tutorial complete: ${tut.name}`)} — great job!`);
+      }
+      this.scrollBottom();
+    }
+  }
+
+  onEditorClose(info) {
+    this.focusInput();
+    if (info.wrote) {
+      this.printLine(color(90, `"${info.name}" ${info.lines.length}L written`));
+    }
+    this.checkMissions({
+      sh: this.shell,
+      input: "",
+      fs: this.fs,
+      code: 0,
+      editor: info,
+      argv: ["vim", info.name],
+    });
+    this.updateSidebar();
+    this.renderInput();
+    this.scrollBottom();
+  }
+
+  updateSidebar() {
+    const paths = walkPaths(this.fs);
+    const added = [...paths].filter((p) => !this.lastPaths.has(p));
+    if (added.length) this.sidebar.markNew(added);
+    this.lastPaths = paths;
+    this.sidebar.render();
+  }
+
+  /* ----------------------------- completion / history ----------------------------- */
+
+  complete() {
+    const value = this.hiddenInput.value;
+    const caret = this.hiddenInput.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    const match = before.match(/[^\s|;&<>]*$/);
+    const word = match ? match[0] : "";
+    const start = caret - word.length;
+    const first = before.slice(0, start).trim() === "";
+
+    let candidates = [];
+    if (first) {
+      const names = new Set([...this.shell.commandNames(), ...Object.keys(this.shell.aliases)]);
+      candidates = [...names].filter((n) => n.startsWith(word)).sort();
+    } else {
+      const slash = word.lastIndexOf("/");
+      const dirPart = slash >= 0 ? word.slice(0, slash + 1) : "";
+      const base = slash >= 0 ? word.slice(slash + 1) : word;
+      const dirAbs = this.shell.fs.resolve(dirPart || ".", this.shell.cwd);
+      const entries = this.shell.fs.list(dirAbs) || [];
+      candidates = entries
+        .filter((e) => e.name.startsWith(base) && (base.startsWith(".") || !e.name.startsWith(".")))
+        .map((e) => (e.node.type === "dir" ? e.name + "/" : e.name))
+        .sort();
+    }
+
+    if (!candidates.length) return;
+
+    if (candidates.length === 1) {
+      const comp = candidates[0];
+      this.setInput(value.slice(0, start) + comp + value.slice(caret), start + comp.length);
+      return;
+    }
+
+    let prefix = candidates[0];
+    for (const c of candidates) {
+      while (!c.startsWith(prefix)) prefix = prefix.slice(0, -1);
+    }
+    if (prefix.length > word.length) {
+      this.setInput(value.slice(0, start) + prefix + value.slice(caret), start + prefix.length);
+    } else {
+      this.printLine(color(90, candidates.join("  ")));
+      this.scrollBottom();
+    }
+  }
+
+  historyUp() {
+    const h = this.shell.history;
+    if (!h.length) return;
+    if (this.histPos === null) {
+      this.histPos = h.length;
+      this.historyDraft = this.hiddenInput.value;
+    }
+    if (this.histPos > 0) this.histPos--;
+    const val = h[this.histPos] ?? "";
+    this.setInput(val, val.length);
+  }
+
+  historyDown() {
+    if (this.histPos === null) return;
+    this.histPos++;
+    if (this.histPos >= this.shell.history.length) {
+      this.histPos = null;
+      this.setInput(this.historyDraft, this.historyDraft.length);
+    } else {
+      const val = this.shell.history[this.histPos] ?? "";
+      this.setInput(val, val.length);
+    }
+  }
+
+  /* ----------------------------- guide / mobile / crash ----------------------------- */
+
+  openDrawer() {
+    this.drawer.classList.add("open");
+    this.drawer.setAttribute("aria-hidden", "false");
+    this.overlay.classList.add("show");
+  }
+
+  closeDrawer() {
+    this.drawer.classList.remove("open");
+    this.drawer.setAttribute("aria-hidden", "true");
+    this.overlay.classList.remove("show");
+  }
+
+  toggleMobileSidebar(force) {
+    const open = force ?? !$("sidebar").classList.contains("mobile-open");
+    let scrim = document.querySelector(".mobile-scrim");
+    if (!scrim) {
+      scrim = document.createElement("div");
+      scrim.className = "mobile-scrim";
+      scrim.addEventListener("click", () => this.toggleMobileSidebar(false));
+      document.body.appendChild(scrim);
+    }
+    $("sidebar").classList.toggle("mobile-open", open);
+    scrim.classList.toggle("show", open);
+  }
+
+  showBluescreen() {
+    this.bluescreen.hidden = false;
+    $("bsCount").textContent = "10";
+    let n = 10;
+    clearInterval(this.bsTimer);
+    this.bsTimer = setInterval(() => {
+      n--;
+      $("bsCount").textContent = String(Math.max(0, n * 10));
+      if (n <= 0) {
+        clearInterval(this.bsTimer);
+        this.reboot();
+      }
+    }, 1000);
+  }
+
+  reboot() {
+    clearInterval(this.bsTimer);
+    window.location.reload();
+  }
+
+  /* ----------------------------- events ----------------------------- */
+
+  bind() {
+    const input = this.hiddenInput;
+
+    input.addEventListener("input", () => {
+      this.histPos = null;
+      this.renderInput();
+    });
+    input.addEventListener("keyup", (e) => {
+      if (["ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown"].includes(e.key)) this.renderInput();
+    });
+    input.addEventListener("click", () => this.renderInput());
+    input.addEventListener("select", () => this.renderInput());
+    input.addEventListener("wheel", (e) => {
+      this.termScroll.scrollTop += e.deltaY;
+      e.preventDefault();
+    }, { passive: false });
+
+    input.addEventListener("keydown", (e) => {
+      const ctrl = e.ctrlKey || (e.metaKey && !e.altKey);
+
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.submit();
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        this.complete();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        this.historyUp();
+        return;
+      }
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        this.historyDown();
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        this.linesEl.innerHTML = "";
+        this.renderInput();
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        this.printLine(color(90, "^C"));
+        this.setInput("");
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "u") {
+        e.preventDefault();
+        const caret = input.selectionStart ?? 0;
+        this.setInput(input.value.slice(caret), 0);
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const caret = input.selectionStart ?? 0;
+        this.setInput(input.value.slice(0, caret), caret);
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        const caret = input.selectionStart ?? 0;
+        const before = input.value.slice(0, caret).replace(/\s*\S*$/, "");
+        const after = input.value.slice(caret);
+        this.setInput(before + after, before.length);
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        this.setInput(input.value, 0);
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        this.setInput(input.value, input.value.length);
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        if (!input.value) {
+          this.printLine("logout");
+        } else {
+          const caret = input.selectionStart ?? 0;
+          this.setInput(input.value.slice(0, caret) + input.value.slice(caret + 1), caret);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this.setInput("");
+      }
+    });
+
+    $("terminal").addEventListener("click", (e) => {
+      if (e.target.closest(".tutorial-bar")) return;
+      this.focusInput();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (!this.editor.open) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.editor.handleKey(e);
+    }, true);
+
+    $("guideBtn").addEventListener("click", () => this.openDrawer());
+    $("drawerClose").addEventListener("click", () => this.closeDrawer());
+    this.overlay.addEventListener("click", () => this.closeDrawer());
+    $("tourBtn").addEventListener("click", () => this.openDrawer());
+    $("logo").addEventListener("click", (e) => {
+      e.preventDefault();
+      this.focusInput();
+    });
+    $("tutorialExit").addEventListener("click", () => this.exitTutorial());
+    $("filesBtn").addEventListener("click", () => this.toggleMobileSidebar(true));
+
+    document.querySelectorAll("[data-guide-tut]").forEach((a) => {
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        const id = a.getAttribute("data-guide-tut");
+        this.closeDrawer();
+        this.startTutorial(id);
+      });
+    });
+
+    $("bsRestart").addEventListener("click", () => this.reboot());
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this.drawer.classList.contains("open")) this.closeDrawer();
+    });
+
+    window.addEventListener("resize", () => {
+      if (window.innerWidth >= 768) this.toggleMobileSidebar(false);
+    });
+  }
+}
+
+const app = new App();
+app.init();
+window.__webterm = app;

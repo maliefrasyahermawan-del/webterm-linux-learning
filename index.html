@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#1e1f29" />
+  <title>Free Online Linux Terminal - Practice Commands in Browser | WebTerm</title>
+  <meta name="description" content="Practice Linux terminal commands freely in a safe browser-based sandbox. No installation required. Experiment with file operations, Git commands, and more without risk." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@100..900&display=swap" rel="stylesheet" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231a1b26'/%3E%3Ctext x='2' y='12' font-family='monospace' font-size='11' fill='%2350fa7b'%3E%3E%3C/text%3E%3Ctext x='8' y='12' font-family='monospace' font-size='11' fill='%23bd93f9'%3E_%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="app" dir="ltr">
+    <!-- File tree -->
+    <nav class="sidebar" id="sidebar" aria-label="File tree">
+      <div class="sidebar-header">
+        <a class="logo" href="#" id="logo" title="Home">
+          <span class="logo-gt">&gt;</span><span class="logo-un">_</span><span class="logo-txt">WebTerm</span>
+        </a>
+        <button class="icon-btn" id="tourBtn" title="Replay tour" aria-label="Replay tour">?</button>
+      </div>
+      <div class="sidebar-body" id="tree"></div>
+    </nav>
+
+    <!-- Terminal -->
+    <main class="main" data-tour="terminal">
+      <div class="terminal" id="terminal">
+        <div class="tutorial-bar" id="tutorialBar" hidden>
+          <div class="tutorial-bar-top">
+            <span class="tutorial-name" id="tutorialName">Tutorial</span>
+            <span class="tutorial-dots" id="tutorialDots"></span>
+            <button class="tutorial-exit" id="tutorialExit" title="Exit tutorial">exit</button>
+          </div>
+          <div class="tutorial-mission">
+            <span class="tutorial-step" id="tutorialStep">Mission</span>
+            <span class="tutorial-desc" id="tutorialDesc"></span>
+          </div>
+          <div class="tutorial-hint" id="tutorialHint"></div>
+        </div>
+
+        <div class="term-scroll" id="termScroll">
+          <div id="lines"></div>
+          <div class="input-line" id="inputLine">
+            <span class="prompt" id="prompt">user@webterm:~$&nbsp;</span>
+            <span class="typed" id="typed"></span>
+          </div>
+        </div>
+
+        <input id="hiddenInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Terminal input" />
+      </div>
+    </main>
+
+    <!-- Mobile files button -->
+    <button class="files-btn" id="filesBtn" aria-label="Files">Files</button>
+
+    <!-- Guide -->
+    <button class="guide-btn" id="guideBtn" aria-label="Guide">
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25"></path>
+      </svg>
+      Guide
+    </button>
+
+    <div class="overlay" id="overlay" aria-hidden="true"></div>
+
+    <aside class="drawer" id="drawer" aria-label="Free Play: an online Linux terminal sandbox" aria-hidden="true">
+      <header class="drawer-header">
+        <h2>Free Play: an online Linux terminal sandbox</h2>
+        <button class="drawer-close" id="drawerClose" aria-label="Close">
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"></path>
+          </svg>
+        </button>
+      </header>
+      <div class="drawer-body guide">
+        <p class="lead">Everything about WebTerm's free online Linux terminal: which commands work, what to try first, and how the sandbox keeps your experiments safe.</p>
+
+        <p>Free Play is an online Linux terminal you can use directly in your browser: a safe sandbox for practicing Linux commands with no installation, no sign-up, and nothing to break.</p>
+
+        <h2 id="what-you-can-do-here">What you can do here</h2>
+        <p>The sandbox starts you in a home directory with a realistic file tree. From there you can do anything you would do in a normal shell:</p>
+        <pre><code><span class="c-cmd">ls</span><span class="c-arg"> -la</span><span class="c-comment">          # look around, including hidden files</span>
+<span class="c-cmd2">cd</span><span class="c-str"> documents</span><span class="c-comment">    # move through directories</span>
+<span class="c-cmd">cat</span><span class="c-str"> notes.txt</span><span class="c-comment">   # read files</span>
+<span class="c-cmd">mkdir</span><span class="c-str"> projects</span><span class="c-comment">  # build your own structure</span></code></pre>
+        <p>The file tree on the left updates live as you create, move, and delete files, so you can see exactly what each command did.</p>
+
+        <h2 id="supported-commands">Supported commands</h2>
+        <p>WebTerm implements over a hundred Linux commands, faithful to their real behavior:</p>
+        <ul>
+          <li><strong>Files and directories</strong>: <code>ls</code>, <code>cd</code>, <code>pwd</code>, <code>cat</code>, <code>cp</code>, <code>mv</code>, <code>rm</code>, <code>mkdir</code>, <code>touch</code>, <code>find</code>, <code>tree</code>, <code>ln</code></li>
+          <li><strong>Text processing</strong>: <code>grep</code>, <code>sed</code>, <code>awk</code>, <code>sort</code>, <code>uniq</code>, <code>head</code>, <code>tail</code>, <code>wc</code>, <code>cut</code>, <code>tr</code>, <code>diff</code></li>
+          <li><strong>Permissions and users</strong>: <code>chmod</code>, <code>chown</code>, <code>whoami</code>, <code>id</code>, <code>sudo</code></li>
+          <li><strong>Processes and system</strong>: <code>ps</code>, <code>kill</code>, <code>top</code>, <code>jobs</code>, <code>df</code>, <code>du</code>, <code>uname</code></li>
+          <li><strong>Archives</strong>: <code>tar</code>, <code>gzip</code>, <code>zip</code>, <code>bzip2</code></li>
+          <li><strong>Editors</strong>: <code>vim</code> (with modal editing)</li>
+          <li><strong>Version control</strong>: the full <code>git</code> workflow</li>
+        </ul>
+        <p>Pipes (<code>|</code>), redirects (<code>&gt;</code>, <code>&gt;&gt;</code>), and command chaining (<code>&amp;&amp;</code>, <code>;</code>) work as they do in a real shell, so one-liners like this run fine:</p>
+        <pre><code><span class="c-cmd">grep</span><span class="c-arg"> -r</span><span class="c-pipe"> "</span><span class="c-str">TODO</span><span class="c-pipe">"</span><span class="c-str"> .</span><span class="c-pipe"> |</span><span class="c-cmd"> sort</span><span class="c-pipe"> |</span><span class="c-cmd"> uniq</span><span class="c-arg"> -c</span><span class="c-pipe"> |</span><span class="c-cmd"> sort</span><span class="c-arg"> -rn</span></code></pre>
+
+        <h2 id="a-safe-place-to-be-dangerous">A safe place to be dangerous</h2>
+        <p>Everything runs in a virtual file system inside your browser. That makes Free Play the right place to try the commands you would never risk on a real machine:</p>
+        <div class="note">
+          <div class="note-head">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"></path></svg>
+            <span>NOTE</span>
+          </div>
+          <p>Curious what <code>rm -rf /</code> actually does? Here, the honest answer is: try it and find out. Your real files are never involved.</p>
+        </div>
+        <p>Reloading the page resets the environment to a clean state, so no experiment is ever permanent.</p>
+
+        <h2 id="where-to-go-next">Where to go next</h2>
+        <p>If you want structure instead of a blank prompt, the guided tutorials run in this same terminal, with missions that check your progress.</p>
+        <ul>
+          <li><a href="#" data-guide-tut="basics">Terminal basics</a>: cursor keys, history and tab completion, the things you need before memorising commands</li>
+          <li><a href="#" data-guide-tut="files">File operations</a>: create, read, move and delete files and directories</li>
+          <li><a href="#" data-guide-tut="git">Practice Git in your browser</a>: <code>init</code>, <code>commit</code>, branches and merges</li>
+        </ul>
+      </div>
+    </aside>
+
+    <!-- Vim editor overlay -->
+    <div class="editor-overlay" id="editorOverlay" hidden>
+      <div class="editor-title" id="editorTitle">vim</div>
+      <div class="editor-body" id="editorBody"></div>
+      <div class="editor-cmdline" id="editorCmdline"></div>
+      <div class="editor-status" id="editorStatus">-- NORMAL --</div>
+    </div>
+
+    <!-- Blue screen easter egg -->
+    <div class="bluescreen" id="bluescreen" hidden aria-hidden="true">
+      <div class="bs-face">:(</div>
+      <h1>Your sandbox ran into a problem and needs to restart.</h1>
+      <p class="bs-desc">We're just collecting some error info, and then we'll restart for you.</p>
+      <div class="bs-note">This is a simulated crash. Your real computer and files are completely safe. Reloading gives you a fresh environment.</div>
+      <div class="bs-count"><span id="bsCount">10</span>% complete</div>
+      <button class="bs-btn" id="bsRestart">Restart now</button>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
