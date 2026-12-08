@@ -460,7 +460,7 @@ export class VirtualFS {
     rootHome.owner = "root";
     rootHome.group = "root";
 
-    return dir("", {
+    const rootNode = dir("", {
       bin: dir("bin", {}),
       etc: dir("etc", {
         hostname: file("hostname", "webterm\n"),
@@ -501,5 +501,9 @@ export class VirtualFS {
       usr: dir("usr", { local: dir("local", { bin: dir("bin", {}) }), share: dir("share", {}) }),
       var: dir("var", { log: dir("log", { syslog: file("syslog", "webterm kernel: sandbox started\n") }) }),
     });
+    rootNode.mode = 0o755;
+    rootNode.owner = "root";
+    rootNode.group = "root";
+    return rootNode;
   }
 }

@@ -204,7 +204,14 @@ export function gitCommand(sh, args) {
   if (sub === "init") {
     const target = rest.find((a) => !a.startsWith("-")) || ".";
     const abs = sh.fs.resolve(target, sh.cwd);
-    if (!sh.fs.exists(abs)) sh.fs.mkdir(abs, "/", { parents: true });
+    if (!sh.fs.exists(abs)) {
+      if (!sh.canAccessPath(sh.fs.parent(abs), "w")) {
+        return { err: `fatal: cannot create work tree dir '${target}': Permission denied` };
+      }
+      sh.fs.mkdir(abs, "/", { parents: true });
+    } else if (!sh.canAccessPath(abs, "x") || !sh.canAccessPath(abs, "w")) {
+      return { err: `fatal: cannot create work tree dir '${target}': Permission denied` };
+    }
     const gitPath = abs === "/" ? "/.git" : abs + "/.git";
     if (sh.fs.exists(gitPath)) {
       return { out: `Reinitialized existing Git repository in ${gitPath}/` };
