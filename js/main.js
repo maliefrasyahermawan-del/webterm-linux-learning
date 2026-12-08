@@ -8,6 +8,7 @@ import { EXERCISES, getExerciseByDir } from "./exercises.js";
 import { CTF_CHALLENGES, getChallenge, getChallengeByDir } from "./ctf.js";
 
 const BLOCK_CLIPBOARD = true; // set to false to allow normal copy/paste again
+const ENABLE_SCREENSHOT_GUARD = true; // best-effort deterrence; real screenshots cannot be blocked
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,6 +48,10 @@ class App {
     this.activeTutorial = null;
     this.bsTimer = null;
     this.toastsEl = $("toasts");
+    this.watermarkLayer = $("watermarkLayer");
+    this.privacyShield = $("privacyShield");
+    this._shieldTimer = null;
+    this._wmResize = null;
     this.exerciseState = new Map(
       EXERCISES.map((ex) => [ex.id, { status: "idle", steps: new Set(), finished: false }])
     );
@@ -1100,6 +1105,136 @@ class App {
     });
 
     this.setupClipboardGuard();
+    this.setupScreenshotGuard();
+  }
+
+  /* ----------------------------- screenshot deterrence ----------------------------- */
+
+  setupScreenshotGuard() {
+    if (!ENABLE_SCREENSHOT_GUARD) return;
+    try {
+      window.print = () => {
+        this.showToast("error", "Print dinonaktifkan", "Halaman ini tidak bisa dicetak.", 3000);
+      };
+    } catch {
+      /* ignore */
+    }
+
+    this.buildWatermark();
+    this._focusSeen = document.hasFocus();
+    setInterval(() => this.updateWatermark(), 20000);
+
+    window.addEventListener("resize", () => {
+      clearTimeout(this._wmResize);
+      this._wmResize = setTimeout(() => this.buildWatermark(), 250);
+    });
+
+    window.addEventListener("focus", () => {
+      this._focusSeen = true;
+      clearTimeout(this._shieldTimer);
+      this.hidePrivacyShield();
+    });
+
+    window.addEventListener("blur", () => {
+      clearTimeout(this._shieldTimer);
+      this._shieldTimer = setTimeout(() => {
+        if (this._focusSeen && !document.hasFocus()) this.showPrivacyShield();
+      }, 300);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) this.showPrivacyShield();
+      else this.hidePrivacyShield();
+    });
+
+    $("psContinue").addEventListener("click", () => {
+      this.hidePrivacyShield();
+      this.focusInput();
+    });
+
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        const key = (e.key || "").toLowerCase();
+        if (e.key === "PrintScreen" || e.code === "PrintScreen") {
+          e.preventDefault();
+          this.showToast("error", "Screenshot terdeteksi", "PrintScreen tidak diizinkan. Konten diberi watermark.", 3200);
+          this.flashPrivacyShield();
+        }
+        if ((e.ctrlKey || e.metaKey) && key === "p") {
+          e.preventDefault();
+          this.showToast("error", "Print dinonaktifkan", "Halaman ini tidak bisa dicetak.", 3000);
+        }
+      },
+      true
+    );
+
+    window.addEventListener("beforeprint", () => this.showPrivacyShield());
+  }
+
+  sessionCode() {
+    try {
+      let id = localStorage.getItem("mbc_session_code");
+      if (!id) {
+        id = "MBC-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+        localStorage.setItem("mbc_session_code", id);
+      }
+      return id;
+    } catch {
+      return "MBC-GUEST";
+    }
+  }
+
+  watermarkText() {
+    let time = "";
+    try {
+      time = new Date().toLocaleString("id-ID", { hour12: false });
+    } catch {
+      time = new Date().toISOString();
+    }
+    return `${this.sessionCode()} / ${time}`;
+  }
+
+  buildWatermark() {
+    if (!this.watermarkLayer) return;
+    const layer = this.watermarkLayer;
+    layer.innerHTML = "";
+    const mobile = window.innerWidth < 768;
+    const stepX = mobile ? 190 : 250;
+    const stepY = mobile ? 110 : 135;
+    const text = this.watermarkText();
+    for (let y = -stepY; y < window.innerHeight + stepY; y += stepY) {
+      for (let x = -stepX; x < window.innerWidth + stepX; x += stepX) {
+        const span = document.createElement("span");
+        span.textContent = text;
+        span.style.left = `${x}px`;
+        span.style.top = `${y}px`;
+        layer.appendChild(span);
+      }
+    }
+  }
+
+  updateWatermark() {
+    const text = this.watermarkText();
+    if (!this.watermarkLayer) return;
+    this.watermarkLayer.querySelectorAll("span").forEach((s) => {
+      s.textContent = text;
+    });
+  }
+
+  showPrivacyShield() {
+    if (this.privacyShield) this.privacyShield.hidden = false;
+  }
+
+  hidePrivacyShield() {
+    if (this.privacyShield) this.privacyShield.hidden = true;
+  }
+
+  flashPrivacyShield() {
+    this.showPrivacyShield();
+    setTimeout(() => {
+      if (document.hasFocus()) this.hidePrivacyShield();
+    }, 800);
   }
 
   /* ----------------------------- copy/paste guard ----------------------------- */
