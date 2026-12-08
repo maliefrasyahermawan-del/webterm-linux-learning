@@ -6,6 +6,8 @@ import { VimEditor } from "./editor.js";
 import { TUTORIALS, getTutorial } from "./tutorials.js";
 import { EXERCISES, getExerciseByDir } from "./exercises.js";
 
+const BLOCK_CLIPBOARD = true; // set to false to allow normal copy/paste again
+
 const $ = (id) => document.getElementById(id);
 
 function walkPaths(fs) {
@@ -761,6 +763,74 @@ class App {
     window.addEventListener("resize", () => {
       if (window.innerWidth >= 768) this.toggleMobileSidebar(false);
     });
+
+    this.setupClipboardGuard();
+  }
+
+  /* ----------------------------- copy/paste guard ----------------------------- */
+
+  setupClipboardGuard() {
+    if (!BLOCK_CLIPBOARD) return;
+
+    const blockAndNotify = (e) => {
+      e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      this.notifyClipboardBlocked();
+    };
+
+    for (const type of ["copy", "cut", "paste", "contextmenu", "dragstart", "drop", "dragover"]) {
+      document.addEventListener(type, blockAndNotify, true);
+    }
+
+    document.addEventListener(
+      "beforeinput",
+      (e) => {
+        if (e.inputType === "insertFromPaste" || e.inputType === "insertFromDrop" || e.inputType === "insertFromYank") {
+          e.preventDefault();
+          this.notifyClipboardBlocked();
+        }
+      },
+      true
+    );
+
+    document.addEventListener(
+      "selectstart",
+      (e) => {
+        const tag = e.target && e.target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        e.preventDefault();
+      },
+      true
+    );
+
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        const mod = e.ctrlKey || e.metaKey;
+        if (!mod) return;
+        const key = (e.key || "").toLowerCase();
+        const pasteShortcut = key === "v" || (e.shiftKey && key === "insert");
+        const cutShortcut = key === "x";
+        if (pasteShortcut || cutShortcut) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.notifyClipboardBlocked();
+        }
+      },
+      true
+    );
+  }
+
+  notifyClipboardBlocked() {
+    const now = Date.now();
+    if (now - (this._lastCopyWarn || 0) < 2200) return;
+    this._lastCopyWarn = now;
+    this.showToast(
+      "error",
+      "Copy/paste dinonaktifkan",
+      "Materi di halaman ini tidak bisa dicopy atau dipaste. Ketik perintah secara manual.",
+      3200
+    );
   }
 }
 
