@@ -2,6 +2,7 @@
 // on page reload, so destructive experiments are always safe.
 
 import { EXERCISES, EXERCISE_OVERVIEW } from "./exercises.js";
+import { CTF_CHALLENGES, CTF_OVERVIEW } from "./ctf.js";
 
 function now() {
   return new Date();
@@ -419,23 +420,85 @@ export class VirtualFS {
           ])
         ),
       }),
+      ctf: dir("ctf", {
+        "instruction.txt": file("instruction.txt", CTF_OVERVIEW),
+        ...Object.fromEntries(
+          CTF_CHALLENGES.map((ch) => [
+            ch.id,
+            dir(ch.id, {
+              "instruction.txt": file("instruction.txt", ch.instruction),
+            }),
+          ])
+        ),
+      }),
       notes: symlink("notes", "documents/notes.txt"),
     });
+
+    const johnHome = dir("john", {});
+    johnHome.mode = 0o700;
+    johnHome.owner = "john";
+    johnHome.group = "john";
+    const steveHome = dir("steve", {});
+    steveHome.mode = 0o700;
+    steveHome.owner = "steve";
+    steveHome.group = "steve";
+    const mayaHome = dir("maya", {});
+    mayaHome.mode = 0o700;
+    mayaHome.owner = "maya";
+    mayaHome.group = "audit";
+
+    const srv = dir("srv", {});
+    srv.mode = 0o755;
+    srv.owner = "root";
+    srv.group = "root";
+    const opt = dir("opt", {});
+    opt.mode = 0o755;
+    opt.owner = "root";
+    opt.group = "root";
+    const rootHome = dir("root", {});
+    rootHome.mode = 0o700;
+    rootHome.owner = "root";
+    rootHome.group = "root";
 
     return dir("", {
       bin: dir("bin", {}),
       etc: dir("etc", {
         hostname: file("hostname", "webterm\n"),
         hosts: file("hosts", ["127.0.0.1   localhost", "::1         localhost", "127.0.1.1   webterm", ""].join("\n")),
+        passwd: file(
+          "passwd",
+          [
+            "root:x:0:0:root:/root:/bin/bash",
+            "user:x:1000:1000:user:/home/user:/bin/bash",
+            "john:x:1001:1001:John:/home/john:/bin/bash",
+            "steve:x:1002:1002:Steve:/home/steve:/bin/bash",
+            "maya:x:1003:1002:Maya:/home/maya:/bin/bash",
+            "",
+          ].join("\n")
+        ),
+        group: file(
+          "group",
+          [
+            "root:x:0:",
+            "user:x:1000:",
+            "finance:x:1001:user",
+            "audit:x:1002:user",
+            "staff:x:1003:user",
+            "",
+          ].join("\n")
+        ),
         "os-release": file(
           "os-release",
           ['NAME="WebTerm Linux"', 'PRETTY_NAME="WebTerm Linux 24.04 LTS"', 'ID=webterm', 'VERSION_ID="24.04"', ""].join("\n")
         ),
         motd: file("motd", "Welcome to WebTerm Linux!\n"),
       }),
-      home: dir("home", { user: home }),
+      home: dir("home", { user: home, john: johnHome, steve: steveHome, maya: mayaHome }),
+      srv,
+      opt,
+      root: rootHome,
       tmp: dir("tmp", {}),
-      usr: dir("usr", { share: dir("share", {}) }),
+      usr: dir("usr", { local: dir("local", { bin: dir("bin", {}) }), share: dir("share", {}) }),
       var: dir("var", { log: dir("log", { syslog: file("syslog", "webterm kernel: sandbox started\n") }) }),
     });
   }

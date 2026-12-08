@@ -2,6 +2,7 @@
 import { color } from "./ansi.js";
 import { gitCommand } from "./git.js";
 import { VirtualFS } from "./vfs.js";
+import { canAccess } from "./access.js";
 
 const C = {
   reset: "\x1b[0m",
@@ -125,7 +126,13 @@ function permString(node) {
   const type = node.type === "dir" ? "d" : node.type === "symlink" ? "l" : "-";
   const m = node.mode ?? 0o644;
   const bits = (shift) => `${(m >> (shift + 2)) & 1 ? "r" : "-"}${(m >> (shift + 1)) & 1 ? "w" : "-"}${(m >> shift) & 1 ? "x" : "-"}`;
-  return type + bits(6) + bits(3) + bits(0);
+  let owner = bits(6);
+  let group = bits(3);
+  let other = bits(0);
+  if (m & 0o4000) owner = owner.slice(0, 2) + (owner[2] === "x" ? "s" : "S");
+  if (m & 0o2000) group = group.slice(0, 2) + (group[2] === "x" ? "s" : "S");
+  if (m & 0o1000) other = other.slice(0, 2) + (other[2] === "x" ? "t" : "T");
+  return type + owner + group + other;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -169,6 +176,46 @@ function globToRegex(glob) {
   return new RegExp(out + "$");
 }
 
+function modeMatchesPerm(mode, spec) {
+  if (!spec) return false;
+  let kind = "exact";
+  let body = spec;
+  if (spec.startsWith("-")) {
+    kind = "all";
+    body = spec.slice(1);
+  } else if (spec.startsWith("/")) {
+    kind = "any";
+    body = spec.slice(1);
+  }
+
+  let mask;
+  if (/^[0-7]{3,4}$/.test(body)) {
+    mask = parseInt(body, 8);
+  } else {
+    const m = body.match(/^([ugoa]*)([+=-])([rwx]+)$/);
+    if (!m) return false;
+    const who = m[1] || "a";
+    const perms = m[3];
+    let bits = 0;
+    for (const p of perms) {
+      if (p === "r") bits |= 4;
+      if (p === "w") bits |= 2;
+      if (p === "x") bits |= 1;
+    }
+    mask = 0;
+    const targets = who === "a" ? ["u", "g", "o"] : who.split("");
+    for (const w of targets) {
+      const shift = w === "u" ? 6 : w === "g" ? 3 : 0;
+      mask |= bits << shift;
+    }
+    if (kind === "exact") kind = "all";
+  }
+
+  if (kind === "exact") return (mode & 0o7777) === mask;
+  if (kind === "all") return (mode & mask) === mask;
+  return (mode & mask) !== 0;
+}
+
 function evalExpr(expr, fields, whole, lineNo) {
   const e = expr.trim();
   if (e === "$0") return whole;
@@ -185,6 +232,12 @@ function readInputFiles(sh, files, stdin) {
   const parts = [];
   let ok = true;
   for (const f of files) {
+    const abs = sh.fs.resolve(f, sh.cwd);
+    if (!sh.canAccessPath(abs, "r")) {
+      ok = false;
+      parts.push({ name: f, error: "Permission denied" });
+      continue;
+    }
     const res = sh.fs.readFile(f, sh.cwd);
     if (!res.ok) { ok = false; parts.push({ name: f, error: res.error }); }
     else parts.push({ name: f, content: res.content });
@@ -213,6 +266,7 @@ const COMMANDS = {
     if (target === "-") {
       if (!sh.env.OLDPWD) return { err: "bash: cd: OLDPWD not set", code: 1 };
       const dest = sh.env.OLDPWD;
+      if (!sh.canAccessPath(dest, "x")) return { err: `bash: cd: ${dest}: Permission denied`, code: 1 };
       const res = sh.fs.stat(dest, "/");
       if (!res || res.node.type !== "dir") return { err: `bash: cd: ${dest}: Not a directory`, code: 1 };
       sh.env.OLDPWD = sh.cwd;
@@ -221,6 +275,8 @@ const COMMANDS = {
       return { out: dest };
     }
     const abs = sh.fs.resolve(target, sh.cwd);
+    if (!sh.fs.exists(abs)) return { err: `bash: cd: ${target}: No such file or directory`, code: 1 };
+    if (!sh.canAccessPath(abs, "x")) return { err: `bash: cd: ${target}: Permission denied`, code: 1 };
     const res = sh.fs.stat(abs, "/");
     if (!res) return { err: `bash: cd: ${target}: No such file or directory`, code: 1 };
     if (res.node.type !== "dir") return { err: `bash: cd: ${target}: Not a directory`, code: 1 };
@@ -279,6 +335,14 @@ const COMMANDS = {
       const res = sh.fs.lookup(abs);
       if (!res) {
         blocks.push(`${col(C.red, "ls:")} cannot access '${target}': No such file or directory`);
+        continue;
+      }
+      if (res.node.type === "dir" && !sh.canAccessPath(abs, "r")) {
+        blocks.push(`${col(C.red, "ls:")} cannot open directory '${target}': Permission denied`);
+        continue;
+      }
+      if (res.node.type !== "dir" && !sh.canTraversePath(abs)) {
+        blocks.push(`${col(C.red, "ls:")} cannot access '${target}': Permission denied`);
         continue;
       }
       const entries = entriesFor(abs, target);
@@ -459,10 +523,31 @@ const COMMANDS = {
     const out = [];
     let code = 0;
     for (const src of sources) {
+      const srcAbs = sh.fs.resolve(src, sh.cwd);
+      if (!sh.fs.exists(srcAbs)) {
+        code = 1;
+        out.push(`${col(C.red, "cp:")} cannot copy '${src}' to '${dest}': No such file or directory`);
+        continue;
+      }
+      if (!sh.canAccessPath(srcAbs, "r")) {
+        code = 1;
+        out.push(`${col(C.red, "cp:")} cannot open '${src}' for reading: Permission denied`);
+        continue;
+      }
       const r = sh.fs.copy(src, dest, sh.cwd, { recursive });
       if (!r.ok) {
         code = 1;
         out.push(`${col(C.red, "cp:")} cannot copy '${src}' to '${dest}': ${r.error}`);
+        continue;
+      }
+      if (!sh.isRoot && r.node) {
+        const scrub = (node) => {
+          node.owner = sh.user;
+          node.group = sh.user;
+          node.mode &= 0o777;
+          if (node.type === "dir") for (const child of node.children.values()) scrub(child);
+        };
+        scrub(r.node);
       }
     }
     return { out: out.join("\n"), code };
@@ -476,6 +561,17 @@ const COMMANDS = {
     const out = [];
     let code = 0;
     for (const src of sources) {
+      const srcAbs = sh.fs.resolve(src, sh.cwd);
+      if (!sh.fs.exists(srcAbs)) {
+        code = 1;
+        out.push(`${col(C.red, "mv:")} cannot move '${src}': No such file or directory`);
+        continue;
+      }
+      if (!sh.canAccessPath(srcAbs, "r") || !sh.canAccessPath(sh.fs.parent(srcAbs), "w")) {
+        code = 1;
+        out.push(`${col(C.red, "mv:")} cannot move '${src}': Permission denied`);
+        continue;
+      }
       const r = sh.fs.rename(src, dest, sh.cwd);
       if (!r.ok) {
         code = 1;
@@ -498,10 +594,15 @@ const COMMANDS = {
     const abs = sh.fs.resolve(target, sh.cwd);
     const src = sh.fs.get(abs);
     if (!src) return { err: `ln: failed to access '${target}': No such file or directory`, code: 1 };
+    if (!sh.canAccessPath(abs, "r")) return { err: `ln: failed to access '${target}': Permission denied`, code: 1 };
     const destAbs = sh.fs.resolve(linkName, sh.cwd);
     const r = sh.fs.writeFile(destAbs, src.content ?? "", "/");
     if (!r.ok) return { err: `ln: ${r.error}`, code: 1 };
-    r.node.mode = src.mode;
+    r.node.mode = src.mode & 0o777;
+    if (!sh.isRoot) {
+      r.node.owner = sh.user;
+      r.node.group = sh.user;
+    }
     return { out: "" };
   },
 
@@ -695,11 +796,13 @@ const COMMANDS = {
       if (!res) { out.push(`${col(C.red, "grep:")} ${label}: No such file or directory`); return; }
       if (res.node.type === "dir") {
         if (!recursive) { out.push(`${col(C.red, "grep:")} ${label}: Is a directory`); return; }
+        if (!sh.canAccessPath(abs, "r")) { out.push(`${col(C.red, "grep:")} ${label}: Permission denied`); return; }
         for (const entry of sh.fs.list(abs) || []) {
           const childLabel = label.endsWith("/") ? label + entry.name : label + "/" + entry.name;
           collect(entry.path, childLabel);
         }
       } else {
+        if (!sh.canAccessPath(abs, "r")) { out.push(`${col(C.red, "grep:")} ${label}: Permission denied`); return; }
         processText(res.node.content ?? "", label);
       }
     };
@@ -844,6 +947,10 @@ const COMMANDS = {
     const apply = (text) => linesOf(text).map((line) => line.replace(re, repl)).join("\n") + "\n";
     if (inPlace && files.length) {
       for (const file of files) {
+        const fileAbs = sh.fs.resolve(file, sh.cwd);
+        if (!sh.canAccessPath(fileAbs, "r") || !sh.canAccessPath(fileAbs, "w")) {
+          return { err: `sed: can't read ${file}: Permission denied`, code: 2 };
+        }
         const res = sh.fs.readFile(file, sh.cwd);
         if (!res.ok) return { err: `sed: can't read ${file}: ${res.error}`, code: 2 };
         sh.fs.writeFile(res.path, apply(res.content), "/");
@@ -892,6 +999,11 @@ const COMMANDS = {
   diff(sh, args) {
     const { rest } = flags(args);
     if (rest.length < 2) return { err: "diff: missing operand", code: 2 };
+    for (const f of rest) {
+      if (!sh.canAccessPath(sh.fs.resolve(f, sh.cwd), "r")) {
+        return { err: `diff: ${f}: Permission denied`, code: 2 };
+      }
+    }
     const a = sh.fs.readFile(rest[0], sh.cwd);
     const b = sh.fs.readFile(rest[1], sh.cwd);
     if (!a.ok) return { err: `diff: ${rest[0]}: No such file or directory`, code: 2 };
@@ -922,12 +1034,17 @@ const COMMANDS = {
       else if (a === "-type") tests.push({ type: a, value: args[++i] });
       else if (a === "-maxdepth") maxDepth = parseInt(args[++i], 10) || Infinity;
       else if (a === "-path") tests.push({ type: a, value: args[++i] });
+      else if (a === "-perm") tests.push({ type: a, value: args[++i] });
+      else if (a === "-user") tests.push({ type: a, value: args[++i] });
+      else if (a === "-group") tests.push({ type: a, value: args[++i] });
+      else if (a === "-readable" || a === "-writable" || a === "-executable") tests.push({ type: a });
       else if (a === "-not" || a === "!") tests.push({ type: "not" });
       else i++;
     }
     const abs = sh.fs.resolve(start, sh.cwd);
     const rootRes = sh.fs.lookup(abs);
     if (!rootRes) return { err: `find: '${start}': No such file or directory`, code: 1 };
+    if (!sh.canAccessPath(abs, "x")) return { err: `find: '${start}': Permission denied`, code: 1 };
     const out = [];
     const match = (absPath, node) => {
       const name = sh.fs.basename(absPath);
@@ -938,8 +1055,14 @@ const COMMANDS = {
         let r = true;
         if (t.type === "-name") r = globToRegex(t.value).test(name);
         else if (t.type === "-iname") r = globToRegex(t.value.toLowerCase()).test(name.toLowerCase());
-        else if (t.type === "-type") r = (t.value === "f" && node.type === "file") || (t.value === "d" && node.type === "dir");
+        else if (t.type === "-type") r = (t.value === "f" && node.type === "file") || (t.value === "d" && node.type === "dir") || (t.value === "l" && node.type === "symlink");
         else if (t.type === "-path") r = globToRegex(t.value).test(absPath);
+        else if (t.type === "-perm") r = modeMatchesPerm(node.mode, t.value);
+        else if (t.type === "-user") r = node.owner === t.value;
+        else if (t.type === "-group") r = node.group === t.value;
+        else if (t.type === "-readable") r = sh.canAccess(node, "r");
+        else if (t.type === "-writable") r = sh.canAccess(node, "w");
+        else if (t.type === "-executable") r = sh.canAccess(node, "x");
         if (negate) { r = !r; negate = false; }
         ok = ok && r;
       }
@@ -950,6 +1073,7 @@ const COMMANDS = {
       const display = start === "." ? "." + absPath.slice(abs.length) || "." : absPath;
       if (match(absPath, node)) out.push(display === "" ? "." : display);
       if (node.type === "dir") {
+        if (depth > 0 && (!sh.canAccess(node, "x") || !sh.canAccess(node, "r"))) return;
         for (const entry of sh.fs.list(absPath) || []) walk(entry.path, entry.node, depth + 1);
       }
     };
@@ -1008,7 +1132,7 @@ const COMMANDS = {
     return { out: args.map((a) => sh.env[a] ?? "").filter(Boolean).join("\n"), code: args.every((a) => sh.env[a] !== undefined) ? 0 : 1 };
   },
 
-  groups() { return { out: "user : user adm sudo" }; },
+  groups(sh) { return { out: `user : ${sh.groups.join(" ")}` }; },
 
   arch() { return { out: "x86_64" }; },
   nproc() { return { out: "4" }; },
@@ -1195,6 +1319,12 @@ const COMMANDS = {
       const out = [];
       let code = 0;
       for (const p of targets) {
+        const abs = sh.fs.resolve(p, sh.cwd);
+        if (!sh.canTraversePath(abs)) {
+          out.push(`${col(C.red, "stat:")} cannot stat '${p}': Permission denied`);
+          code = 1;
+          continue;
+        }
         const res = sh.fs.stat(p, sh.cwd);
         if (!res) {
           out.push(`${col(C.red, "stat:")} cannot stat '${p}': No such file or directory`);
@@ -1219,6 +1349,11 @@ const COMMANDS = {
     if (!args.length) return { err: "stat: missing operand", code: 1 };
     const out = [];
     for (const p of args.filter((a) => !a.startsWith("-"))) {
+      const abs = sh.fs.resolve(p, sh.cwd);
+      if (!sh.canTraversePath(abs)) {
+        out.push(`${col(C.red, "stat:")} cannot stat '${p}': Permission denied`);
+        continue;
+      }
       const res = sh.fs.stat(p, sh.cwd);
       if (!res) { out.push(`${col(C.red, "stat:")} cannot stat '${p}': No such file or directory`); continue; }
       const n = res.node;
@@ -1345,7 +1480,9 @@ const COMMANDS = {
 
   id(sh) {
     if (sh.isRoot) return { out: "uid=0(root) gid=0(root) groups=0(root)" };
-    return { out: "uid=1000(user) gid=1000(user) groups=1000(user),4(adm),27(sudo)" };
+    const gidMap = { user: 1000, finance: 1001, audit: 1002, staff: 1003 };
+    const groups = sh.groups.map((g) => `${gidMap[g] ?? 1000}(${g})`).join(",");
+    return { out: `uid=1000(user) gid=1000(user) groups=${groups}` };
   },
 
   env(sh) {
@@ -1464,6 +1601,12 @@ const COMMANDS = {
     for (const p of paths) {
       const abs = sh.fs.resolve(p, sh.cwd);
       if (!sh.fs.exists(abs)) { out.push(`${col(C.red, "chmod:")} cannot access '${p}': No such file or directory`); code = 1; continue; }
+      const target = sh.fs.get(abs);
+      if (!sh.isRoot && target && target.owner !== sh.user) {
+        out.push(`${col(C.red, "chmod:")} changing permissions of '${p}': Operation not permitted`);
+        code = 1;
+        continue;
+      }
       walk(abs);
     }
     return { out: out.join("\n"), code };
@@ -1480,21 +1623,48 @@ const COMMANDS = {
     let code = 0;
     const out = [];
     for (const p of rest.slice(1)) {
-      const res = sh.fs.stat(p, sh.cwd);
+      const abs = sh.fs.resolve(p, sh.cwd);
+      if (sh.sudoMode && !(abs === "/home/user" || abs.startsWith("/home/user/"))) {
+        out.push(`${col(C.red, "chown:")} changing ownership of '${p}': Operation not permitted`);
+        code = 1;
+        continue;
+      }
+      const res = sh.fs.stat(abs, "/");
       if (!res) { out.push(`${col(C.red, "chown:")} cannot access '${p}': No such file or directory`); code = 1; continue; }
       if (owner) res.node.owner = owner;
       if (group) res.node.group = group;
+      res.node.mode &= ~(0o4000 | 0o2000);
     }
     return { out: out.join("\n"), code };
   },
 
   sudo(sh, args) {
     if (!args.length) return { err: "usage: sudo command", code: 1 };
+    const allowed = new Set([
+      "chown",
+      "apt",
+      "apt-get",
+      "systemctl",
+      "journalctl",
+      "mount",
+      "umount",
+      "ip",
+      "ifconfig",
+      "lsblk",
+      "date",
+      "hostname",
+    ]);
+    const cmd = args[0];
+    if (!allowed.has(cmd)) {
+      return { err: `Sorry, user is not allowed to execute '${cmd}' as root on webterm.`, code: 1 };
+    }
     const wasRoot = sh.isRoot;
     sh.isRoot = true;
+    sh.sudoMode = true;
     sh.executed.push({ name: "sudo", args, cwd: sh.cwd, argv: ["sudo", ...args] });
     const res = sh.dispatchInternal(args, "");
     sh.isRoot = wasRoot;
+    sh.sudoMode = false;
     return res;
   },
 
@@ -1565,6 +1735,9 @@ const COMMANDS = {
     if (existing && existing.node.type === "dir") {
       return { err: `Vim: E502: "${args[0]}" is a directory`, code: 1 };
     }
+    if (existing && !sh.canAccessPath(abs, "r")) {
+      return { err: `Vim: E212: Can't open file for reading: Permission denied`, code: 1 };
+    }
     return { action: { type: "editor", path: abs, name: args[0] } };
   },
 
@@ -1572,6 +1745,10 @@ const COMMANDS = {
   nano(sh, args) {
     if (!args.length) return { err: "nano: missing file operand", code: 1 };
     const abs = sh.fs.resolve(args[0], sh.cwd);
+    const existing = sh.fs.stat(abs, "/");
+    if (existing && !sh.canAccessPath(abs, "r")) {
+      return { err: `nano: Permission denied`, code: 1 };
+    }
     return { action: { type: "editor", path: abs, name: args[0] } };
   },
 
@@ -1612,6 +1789,10 @@ const COMMANDS = {
     return { action: { type: "exercise-list" } };
   },
 
+  ctf(sh, args) {
+    return { action: { type: "ctf", args } };
+  },
+
   bash(sh, args) {
     const cIdx = args.indexOf("-c");
     if (cIdx >= 0) {
@@ -1648,7 +1829,7 @@ const HELP_TEXT = [
   `  ${col(C.cyan, "Editors")}       vim vi nano less more`,
   `  ${col(C.cyan, "Version ctrl")}  git`,
   `  ${col(C.cyan, "Shell")}         alias export env history clear help man which type source bash`,
-  `  ${col(C.cyan, "Learning")}      tutorial exercise start restart`,
+  `  ${col(C.cyan, "Learning")}      tutorial exercise ctf start restart`,
   "",
   `Type ${col(C.yellow, "help <command>")} or ${col(C.yellow, "man <command>")} for details.`,
   `Type ${col(C.yellow, "tutorial")} to start a guided lesson.`,
@@ -1691,6 +1872,7 @@ const MAN = {
   exercise: "exercise — list the permission exercises and their status\n\nUsage: exercise",
   start: "start — start the exercise in the current exercise folder\n\nUsage: cd ~/exercise/exercise1 && start\nCreates the target file(s) and begins the mission.",
   restart: "restart — reset the current exercise to its initial state\n\nUsage: cd ~/exercise/exercise1 && restart\nAfter restart, run `start` again to retry.",
+  ctf: "ctf - MBC: After Hours mini CTF\n\nUsage: ctf [list|score|start|hint|reset|submit]\n  ctf submit MBC{...}\n  ctf submit --file <path>",
   umask: "umask — set or display the file mode creation mask\n\nUsage: umask [MODE]\nExample: umask 027  -> new files 640, new folders 750",
   stat: "stat — display file status\n\nUsage: stat [-c FORMAT] FILE...\nFormats: %a octal, %A symbolic, %U owner, %G group, %n name, %s size",
   help: "help — display information about builtin commands\n\nUsage: help [COMMAND]",
@@ -1705,12 +1887,34 @@ const MAN = {
 
 /* ----------------------------- archives ----------------------------- */
 
-const archiveJson = (files) => JSON.stringify({ type: "webterm-archive", files }, null, 2);
+function b64EncodeText(text) {
+  let bin = "";
+  for (const byte of new TextEncoder().encode(String(text))) bin += String.fromCharCode(byte);
+  return btoa(bin);
+}
+
+function b64DecodeText(text) {
+  const bin = atob(String(text));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+const archiveJson = (files) =>
+  JSON.stringify(
+    {
+      type: "webterm-archive",
+      encoding: "base64",
+      files: Object.fromEntries(Object.entries(files).map(([name, content]) => [name, b64EncodeText(content)])),
+    },
+    null,
+    2
+  );
 
 function doTar(sh, args) {
   let create = false;
   let list = false;
   let extract = false;
+  let toStdout = false;
   let archive = null;
   const files = [];
 
@@ -1720,12 +1924,14 @@ function doTar(sh, args) {
     if (a === "--create") { create = true; continue; }
     if (a === "--list") { list = true; continue; }
     if (a === "--extract") { extract = true; continue; }
+    if (a === "--to-stdout") { toStdout = true; continue; }
     if (a === "-f" || a === "--file") { archive = args[++i] ?? null; continue; }
     if (a.startsWith("-") && a.length > 1 && !/^-\d/.test(a)) {
       const fl = a.slice(1);
       if (fl.includes("c")) create = true;
       if (fl.includes("t")) list = true;
       if (fl.includes("x")) extract = true;
+      if (fl.includes("O")) toStdout = true;
       if (fl.includes("f")) { archive = args[++i] ?? null; }
       continue;
     }
@@ -1738,6 +1944,7 @@ function doTar(sh, args) {
     const add = (absPath, rel) => {
       const n = sh.fs.get(absPath);
       if (!n) return;
+      if (!sh.canAccessPath(absPath, "r")) return;
       if (n.type === "dir") {
         for (const e of sh.fs.list(absPath) || []) add(e.path, rel.replace(/\/$/, "") + "/" + e.name);
       } else if (n.type === "file") {
@@ -1749,16 +1956,26 @@ function doTar(sh, args) {
     return { out: "" };
   }
   if (!archive) return { err: "tar: no archive specified", code: 2 };
+  const archiveAbs = sh.fs.resolve(archive, sh.cwd);
+  if (!sh.canAccessPath(archiveAbs, "r")) return { err: `tar: ${archive}: Permission denied`, code: 2 };
   const res = sh.fs.readFile(archive, sh.cwd);
   if (!res.ok) return { err: `tar: ${archive}: Cannot open: No such file or directory`, code: 2 };
-  let payload;
-  try { payload = JSON.parse(res.content).files; } catch { return { err: `tar: ${archive}: not a valid archive`, code: 2 }; }
+  let parsed;
+  try { parsed = JSON.parse(res.content); } catch { return { err: `tar: ${archive}: not a valid archive`, code: 2 }; }
+  let payload = parsed.files;
+  const encoding = parsed.encoding || "";
+  if (!payload || typeof payload !== "object") return { err: `tar: ${archive}: not a valid archive`, code: 2 };
+  const decodeContent = (v) => (encoding === "base64" ? b64DecodeText(v) : v);
   if (list) return { out: Object.keys(payload).join("\n") };
+  if (toStdout) {
+    const names = files.length ? files : Object.keys(payload);
+    return { out: names.map((n) => decodeContent(payload[n] ?? "")).join("") };
+  }
   if (extract) {
     for (const [name, content] of Object.entries(payload)) {
       const abs = sh.fs.resolve(name, sh.cwd);
       sh.fs.mkdir(sh.fs.parent(abs), "/", { parents: true });
-      sh.fs.writeFile(abs, content, "/");
+      sh.fs.writeFile(abs, decodeContent(content), "/");
     }
     return { out: "" };
   }
@@ -1773,6 +1990,8 @@ COMMANDS.gzip = (sh, args) => {
   if (!files.length) return { err: "gzip: compressed data not read from a terminal", code: 1 };
   let code = 0;
   for (const file of files) {
+    const abs = sh.fs.resolve(file, sh.cwd);
+    if (!sh.canAccessPath(abs, "r")) { code = 1; continue; }
     if (decompress) {
       if (!file.endsWith(".gz")) { code = 1; continue; }
       const target = file.slice(0, -3);
@@ -1796,6 +2015,8 @@ COMMANDS.zip = (sh, args) => {
   const archive = files[0];
   const payload = {};
   for (const file of files.slice(1)) {
+    const abs = sh.fs.resolve(file, sh.cwd);
+    if (!sh.canAccessPath(abs, "r")) continue;
     const res = sh.fs.readFile(file, sh.cwd);
     if (res.ok) payload[file] = res.content;
   }
@@ -1806,15 +2027,18 @@ COMMANDS.zip = (sh, args) => {
 COMMANDS.unzip = (sh, args) => {
   const files = args.filter((a) => !a.startsWith("-"));
   if (!files.length) return { err: "unzip: missing archive name", code: 1 };
+  if (!sh.canAccessPath(sh.fs.resolve(files[0], sh.cwd), "r")) return { err: `unzip: cannot find or open ${files[0]}`, code: 1 };
   const res = sh.fs.readFile(files[0], sh.cwd);
   if (!res.ok) return { err: `unzip: cannot find or open ${files[0]}`, code: 1 };
-  let payload;
-  try { payload = JSON.parse(res.content).files; } catch { return { err: "unzip: not a valid archive", code: 1 }; }
+  let parsed;
+  try { parsed = JSON.parse(res.content); } catch { return { err: "unzip: not a valid archive", code: 1 }; }
+  const payload = parsed.files || {};
+  const encoding = parsed.encoding || "";
   const out = [];
   for (const [name, content] of Object.entries(payload)) {
     const abs = sh.fs.resolve(name, sh.cwd);
     sh.fs.mkdir(sh.fs.parent(abs), "/", { parents: true });
-    sh.fs.writeFile(abs, content, "/");
+    sh.fs.writeFile(abs, encoding === "base64" ? b64DecodeText(content) : content, "/");
     out.push(`  inflating: ${name}`);
   }
   return { out: out.join("\n") };
@@ -1822,9 +2046,12 @@ COMMANDS.unzip = (sh, args) => {
 
 /* ----------------------------- Shell class ----------------------------- */
 
-function expandWord(word, env, lastCode) {
-  return word.replace(/\$([A-Za-z_]\w*|\{[^}]+\}|\?)/g, (m, name) => {
+function expandWord(word, env, lastCode, positional = []) {
+  return word.replace(/\$([A-Za-z_]\w*|\{[^}]+\}|\?|\d+|[@#])/g, (m, name) => {
     if (name === "?") return String(lastCode);
+    if (name === "@") return positional.slice(1).join(" ");
+    if (name === "#") return String(Math.max(0, positional.length - 1));
+    if (/^\d+$/.test(name)) return positional[Number(name)] ?? "";
     if (name.startsWith("{")) name = name.slice(1, -1);
     return env[name] ?? "";
   });
@@ -1852,11 +2079,55 @@ export class Shell {
     this.history = [];
     this.executed = [];
     this.isRoot = false;
+    this.user = "user";
+    this.groups = ["user", "finance", "audit", "staff"];
+    this.positional = [];
+    this.sudoMode = false;
     this.umask = 0o022;
     this.lastExitCode = 0;
     this.stdin = "";
     this.onCommand = null;
     this.onFsChange = null;
+  }
+
+  canAccess(node, action) {
+    return canAccess(node, action, { user: this.user, groups: this.groups, isRoot: this.isRoot });
+  }
+
+  canAccessPath(absPath, action) {
+    const norm = this.fs.normalize(absPath);
+    if (norm === "/") return true;
+    const segs = norm.split("/").filter(Boolean);
+    let cur = "";
+    for (let i = 0; i < segs.length; i++) {
+      cur += "/" + segs[i];
+      const res = this.fs.lookup(cur);
+      if (!res) return false;
+      if (i < segs.length - 1) {
+        if (res.node.type !== "dir") return false;
+        if (!this.canAccess(res.node, "x")) return false;
+      } else {
+        return this.canAccess(res.node, action);
+      }
+    }
+    return false;
+  }
+
+  canTraversePath(absPath) {
+    const norm = this.fs.normalize(absPath);
+    if (norm === "/") return true;
+    const segs = norm.split("/").filter(Boolean);
+    let cur = "";
+    for (let i = 0; i < segs.length; i++) {
+      cur += "/" + segs[i];
+      const res = this.fs.lookup(cur);
+      if (!res) return false;
+      if (i < segs.length - 1) {
+        if (res.node.type !== "dir") return false;
+        if (!this.canAccess(res.node, "x")) return false;
+      }
+    }
+    return true;
   }
 
   prompt() {
@@ -1872,7 +2143,7 @@ export class Shell {
   }
 
   dispatchInternal(argv, stdin) {
-    const expanded = argv.map((w) => expandWord(w, this.env, this.lastExitCode));
+    const expanded = argv.map((w) => expandWord(w, this.env, this.lastExitCode, this.positional));
     if (!expanded.length) return { out: "", code: 0 };
     let [cmd, ...args] = expanded;
     if (this.aliases[cmd]) {
@@ -1898,25 +2169,48 @@ export class Shell {
       const abs = this.fs.resolve(cmd, this.cwd);
       const res = this.fs.stat(abs, "/");
       if (res && res.node.type === "file") {
-        if (!(res.node.mode & 0o111)) return { err: `bash: ${cmd}: Permission denied`, code: 126 };
-        return this.runScript(abs);
+        if (!this.canAccessPath(abs, "x")) return { err: `bash: ${cmd}: Permission denied`, code: 126 };
+        const prev = { isRoot: this.isRoot, user: this.user, groups: this.groups, positional: this.positional };
+        if (res.node.mode & 0o4000) {
+          this.user = res.node.owner;
+          this.isRoot = res.node.owner === "root";
+          this.groups = [res.node.owner, res.node.group];
+        }
+        if (res.node.mode & 0o2000) {
+          this.groups = [...new Set([...this.groups, res.node.group])];
+        }
+        try {
+          return this.runScript(abs, args);
+        } finally {
+          this.isRoot = prev.isRoot;
+          this.user = prev.user;
+          this.groups = prev.groups;
+          this.positional = prev.positional;
+        }
       }
     }
     return { err: `bash: ${cmd}: command not found`, code: 127 };
   }
 
-  runScript(path) {
+  runScript(path, argv = []) {
     const abs = this.fs.resolve(path, this.cwd);
+    if (!this.canAccessPath(abs, "r")) return { err: `bash: ${path}: Permission denied`, code: 1 };
     const res = this.fs.readFile(abs, "/");
     if (!res.ok) return { err: `bash: ${path}: ${res.error}`, code: 1 };
+    const prevPositional = this.positional;
+    this.positional = [abs, ...argv];
     const lines = res.content.split("\n").filter((l) => l && !l.startsWith("#!"));
     let out = "";
     let code = 0;
-    for (const line of lines) {
-      const r = this.run(line, { nested: true });
-      if (r.out) out += (out && !out.endsWith("\n") ? "\n" : "") + r.out;
-      code = r.code;
-      if (r.action) return { out, action: r.action, code };
+    try {
+      for (const line of lines) {
+        const r = this.run(line, { nested: true });
+        if (r.out) out += (out && !out.endsWith("\n") ? "\n" : "") + r.out;
+        code = r.code;
+        if (r.action) return { out, action: r.action, code };
+      }
+    } finally {
+      this.positional = prevPositional;
     }
     return { out, code };
   }
@@ -1967,10 +2261,16 @@ export class Shell {
     for (let idx = 0; idx < pipeline.length; idx++) {
       const stage = pipeline[idx];
       const isLast = idx === pipeline.length - 1;
-      let argv = stage.argv.map((w) => expandWord(w, this.env, this.lastExitCode));
+      let argv = stage.argv.map((w) => expandWord(w, this.env, this.lastExitCode, this.positional));
       if (!argv.length) continue;
       lastArgv = argv;
       if (stage.redir.in) {
+        const inAbs = this.fs.resolve(stage.redir.in, this.cwd);
+        if (!this.canAccessPath(inAbs, "r")) {
+          err += (err && !err.endsWith("\n") ? "\n" : "") + `bash: ${stage.redir.in}: Permission denied`;
+          code = 1;
+          continue;
+        }
         const res = this.fs.readFile(stage.redir.in, this.cwd);
         if (!res.ok) { err += `bash: ${stage.redir.in}: ${res.error}`; code = 1; continue; }
         stdin = res.content;
@@ -1981,10 +2281,20 @@ export class Shell {
       if (res.err) err += (err && !err.endsWith("\n") ? "\n" : "") + res.err;
       if (stage.redir.out || stage.redir.append) {
         const target = stage.redir.out || stage.redir.append;
-        const written = stage.redir.out
-          ? this.fs.writeFile(target, res.out ?? "", this.cwd)
-          : this.fs.appendFile(target, res.out ?? "", this.cwd);
-        if (written && written.ok && written.created) written.node.mode = 0o666 & ~this.umask;
+        const targetAbs = this.fs.resolve(target, this.cwd);
+        const exists = this.fs.exists(targetAbs);
+        const writable = exists
+          ? this.canAccessPath(targetAbs, "w")
+          : this.canAccessPath(this.fs.parent(targetAbs), "w");
+        if (!writable) {
+          err += (err && !err.endsWith("\n") ? "\n" : "") + `${target}: Permission denied`;
+          code = 1;
+        } else {
+          const written = stage.redir.out
+            ? this.fs.writeFile(target, res.out ?? "", this.cwd)
+            : this.fs.appendFile(target, res.out ?? "", this.cwd);
+          if (written && written.ok && written.created) written.node.mode = 0o666 & ~this.umask;
+        }
         stdin = "";
         finalOut = "";
       } else if (isLast) {

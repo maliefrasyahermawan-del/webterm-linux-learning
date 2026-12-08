@@ -5,6 +5,7 @@ import { Sidebar } from "./sidebar.js";
 import { VimEditor } from "./editor.js";
 import { TUTORIALS, getTutorial } from "./tutorials.js";
 import { EXERCISES, getExerciseByDir } from "./exercises.js";
+import { CTF_CHALLENGES, getChallenge, getChallengeByDir } from "./ctf.js";
 
 const BLOCK_CLIPBOARD = true; // set to false to allow normal copy/paste again
 
@@ -48,6 +49,13 @@ class App {
     this.toastsEl = $("toasts");
     this.exerciseState = new Map(
       EXERCISES.map((ex) => [ex.id, { status: "idle", steps: new Set(), finished: false }])
+    );
+    this.ctfSolved = this.loadCtfSolved();
+    this.ctfState = new Map(
+      CTF_CHALLENGES.map((ch) => [
+        ch.id,
+        { status: this.ctfSolved.has(ch.id) ? "done" : "idle", hintsUsed: 0 },
+      ])
     );
 
     this.sidebar = new Sidebar(this.treeEl, {
@@ -205,6 +213,10 @@ class App {
       this.handleExerciseList();
       return;
     }
+    if (action.type === "ctf") {
+      this.handleCtfCommand(action.args);
+      return;
+    }
     if (action.type === "editor") {
       this.hiddenInput.blur();
       this.editor.start(action.path, action.name);
@@ -262,14 +274,20 @@ class App {
   }
 
   handleExerciseCommand(cmd) {
+    const challenge = getChallengeByDir(this.shell.cwd);
+    if (challenge) {
+      if (cmd === "start") this.startCtfChallenge(challenge);
+      else if (cmd === "restart" || cmd === "reset") this.resetCtfChallenge(challenge);
+      return;
+    }
     const ex = getExerciseByDir(this.shell.cwd);
     if (!ex) {
       this.showToast(
         "error",
-        "Belum di folder exercise",
-        `Masuk ke ~/exercise/exercise1 ... exercise5 dulu, lalu jalankan ${cmd}.`
+        "Belum di folder latihan",
+        `Masuk ke ~/exercise/exercise1 ... atau ~/ctf/challenge1 ... dulu, lalu jalankan ${cmd}.`
       );
-      this.printLine(color(31, `[exercise] ${cmd}: masuk ke folder exercise1..exercise5 dulu.`));
+      this.printLine(color(31, `[latihan] ${cmd}: masuk ke folder exercise/ctf dulu.`));
       this.scrollBottom();
       return;
     }
@@ -502,6 +520,323 @@ class App {
     if (added.length) this.sidebar.markNew(added);
     this.lastPaths = paths;
     this.sidebar.render();
+  }
+
+  /* ----------------------------- CTF: After Hours ----------------------------- */
+
+  loadCtfSolved() {
+    try {
+      const raw = localStorage.getItem("mbc_ctf_solved_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  saveCtfSolved() {
+    try {
+      localStorage.setItem("mbc_ctf_solved_v1", JSON.stringify([...this.ctfSolved]));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  ctfStateFor(id) {
+    let st = this.ctfState.get(id);
+    if (!st) {
+      st = { status: this.ctfSolved.has(id) ? "done" : "idle", hintsUsed: 0 };
+      this.ctfState.set(id, st);
+    }
+    return st;
+  }
+
+  ctfPoints() {
+    return CTF_CHALLENGES.filter((ch) => this.ctfSolved.has(ch.id)).reduce((sum, ch) => sum + ch.points, 0);
+  }
+
+  ctfMaxPoints() {
+    return CTF_CHALLENGES.reduce((sum, ch) => sum + ch.points, 0);
+  }
+
+  ctfCurrent() {
+    return getChallengeByDir(this.shell.cwd);
+  }
+
+  resolveChallenge(extraArgs = []) {
+    const id = extraArgs[0];
+    if (id) return getChallenge(id);
+    return this.ctfCurrent();
+  }
+
+  handleCtfCommand(args = []) {
+    const sub = args[0] || "list";
+    if (sub === "list" || sub === "status") {
+      this.printCtfList();
+      return;
+    }
+    if (sub === "score") {
+      this.printCtfScore();
+      return;
+    }
+    if (sub === "help" || sub === "-h" || sub === "--help") {
+      this.printCtfHelp();
+      return;
+    }
+    if (sub === "start") {
+      const ch = this.resolveChallenge(args.slice(1));
+      if (!ch) {
+        this.showToast("error", "Pilih challenge dulu", "Masuk ke ~/ctf/challenge1 ... challenge3 atau jalankan ctf start 1.");
+        this.printLine(color(31, "[ctf] masuk ke folder challenge dulu, atau: ctf start 1"));
+        this.scrollBottom();
+        return;
+      }
+      this.startCtfChallenge(ch);
+      return;
+    }
+    if (sub === "reset" || sub === "restart") {
+      const ch = this.resolveChallenge(args.slice(1));
+      if (!ch) {
+        this.showToast("error", "Pilih challenge dulu", "Masuk ke folder challenge atau jalankan ctf reset 1.");
+        this.printLine(color(31, "[ctf] masuk ke folder challenge dulu, atau: ctf reset 1"));
+        this.scrollBottom();
+        return;
+      }
+      this.resetCtfChallenge(ch);
+      return;
+    }
+    if (sub === "hint") {
+      const ch = this.resolveChallenge(args.slice(1));
+      if (!ch) {
+        this.showToast("error", "Pilih challenge dulu", "Masuk ke folder challenge atau jalankan ctf hint 1.");
+        this.printLine(color(31, "[ctf] masuk ke folder challenge dulu, atau: ctf hint 1"));
+        this.scrollBottom();
+        return;
+      }
+      this.ctfHint(ch);
+      return;
+    }
+    if (sub === "submit") {
+      this.handleCtfSubmit(args.slice(1));
+      return;
+    }
+    this.printCtfHelp();
+  }
+
+  printCtfList() {
+    this.printLine("");
+    this.printLine(`${color(36, "MBC: After Hours")} ${color(90, "- permission mini CTF")}`);
+    this.printLine(color(90, `Score: ${this.ctfPoints()} / ${this.ctfMaxPoints()}`));
+    this.printLine("");
+    for (const ch of CTF_CHALLENGES) {
+      const solved = this.ctfSolved.has(ch.id);
+      const st = this.ctfStateFor(ch.id);
+      const badge = solved
+        ? color(32, "[SOLVED]")
+        : st.status === "active"
+        ? color(33, "[ACTIVE]")
+        : color(90, "[IDLE]");
+      this.printLine(
+        `  ${color(1, ch.id)}  ${badge}  ${ch.name} ${color(90, `(${ch.difficulty}, ${ch.points} pts)`)}`
+      );
+    }
+    this.printLine("");
+    this.printLine(color(90, "Masuk ke ~/ctf/challengeN, baca instruction.txt, lalu jalankan start."));
+    this.printLine(color(90, "Submit: ctf submit MBC{...}  atau  ctf submit --file <path>"));
+    this.scrollBottom();
+  }
+
+  printCtfScore() {
+    this.printLine("");
+    this.printLine(`${color(36, "MBC: After Hours")} ${color(90, `- ${this.ctfPoints()}/${this.ctfMaxPoints()} poin`)}`);
+    for (const ch of CTF_CHALLENGES) {
+      const solved = this.ctfSolved.has(ch.id);
+      this.printLine(`  ${solved ? color(32, "[x]") : color(90, "[ ]")} ${ch.name} ${color(90, `(${ch.points})`)}`);
+    }
+    this.scrollBottom();
+  }
+
+  printCtfHelp() {
+    this.printLine("");
+    this.printLine(color(36, "MBC: After Hours - command"));
+    this.printLine("  ctf                  daftar challenge dan skor");
+    this.printLine("  ctf score            ringkasan skor");
+    this.printLine("  ctf start [id]       mulai challenge (butuh folder challenge, atau id 1..3)");
+    this.printLine("  ctf hint [id]        hint berikutnya");
+    this.printLine("  ctf reset [id]       kembalikan challenge ke awal");
+    this.printLine("  ctf submit MBC{...}  submit flag manual");
+    this.printLine("  ctf submit --file P  ambil kandidat flag dari file P");
+    this.printLine(color(90, "start/restart juga bisa dipakai di dalam folder challenge."));
+    this.scrollBottom();
+  }
+
+  startCtfChallenge(ch) {
+    const st = this.ctfStateFor(ch.id);
+    if (st.status === "active") {
+      this.showToast("info", `Challenge sudah aktif: ${ch.name}`, "Kerjakan target yang sudah disiapkan, atau reset dulu.");
+      this.printLine(color(90, `[ctf] ${ch.name} sudah aktif.`));
+      this.scrollBottom();
+      return;
+    }
+    ch.cleanup(this.fs);
+    ch.setup(this.fs);
+    st.status = "active";
+    st.hintsUsed = 0;
+    this.updateSidebar();
+    const replay = this.ctfSolved.has(ch.id);
+    this.printLine("");
+    this.printLine(
+      `${color(36, "[ctf]")} ${color(1, ch.name)} ${color(90, `(${ch.difficulty}, ${ch.points} pts)`)} dimulai.`
+    );
+    this.printLine(color(90, ch.startNote || "Target disiapkan."));
+    this.printLine(color(90, "Baca instruction.txt. Submit dengan ctf submit MBC{...} atau ctf submit --file <path>."));
+    this.showToast(
+      "start",
+      `${replay ? "Replay" : "Challenge"} dimulai: ${ch.name}`,
+      `${ch.difficulty} - ${ch.points} poin. ${ch.startNote || ""}`,
+      5600
+    );
+    this.scrollBottom();
+  }
+
+  resetCtfChallenge(ch) {
+    ch.cleanup(this.fs);
+    const st = this.ctfStateFor(ch.id);
+    st.status = this.ctfSolved.has(ch.id) ? "done" : "idle";
+    st.hintsUsed = 0;
+    this.updateSidebar();
+    this.printLine("");
+    this.printLine(`${color(33, "[ctf]")} ${ch.name} direset.`);
+    this.printLine(color(90, this.ctfSolved.has(ch.id) ? "Status solved tetap tercatat. Jalankan start untuk replay." : 'Jalankan "start" untuk mencoba lagi.'));
+    this.showToast("restart", `Challenge direset: ${ch.name}`, "Target dibersihkan. Jalankan start untuk mencoba lagi.", 5600);
+    this.scrollBottom();
+  }
+
+  ctfHint(ch) {
+    const st = this.ctfStateFor(ch.id);
+    if (!ch.hints || st.hintsUsed >= ch.hints.length) {
+      this.printLine(color(90, `[ctf] Tidak ada hint lagi untuk ${ch.name}.`));
+      this.scrollBottom();
+      return;
+    }
+    const idx = st.hintsUsed;
+    st.hintsUsed++;
+    this.printLine("");
+    this.printLine(`${color(36, "[ctf hint]")} ${ch.name} ${color(90, `(${st.hintsUsed}/${ch.hints.length})`)}`);
+    this.printLine(`  ${ch.hints[idx]}`);
+    this.scrollBottom();
+  }
+
+  extractCtfCandidates(text) {
+    const set = new Set();
+    const add = (s) => {
+      const t = String(s).trim();
+      if (/^MBC\{[^}]*\}$/.test(t)) set.add(t);
+    };
+    add(text);
+    for (const m of String(text).match(/MBC\{[^}]*\}/g) || []) add(m);
+    const compact = String(text).replace(/\s+/g, "");
+    for (const m of compact.match(/MBC\{[^}]*\}/g) || []) add(m);
+    return [...set];
+  }
+
+  async sha256Hex(text) {
+    const data = new TextEncoder().encode(text);
+    const buf = await crypto.subtle.digest("SHA-256", data);
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async handleCtfSubmit(args = []) {
+    const fileIdx = args.findIndex((a) => a === "--file" || a === "-f");
+    let candidates = [];
+
+    if (fileIdx >= 0) {
+      const target = args[fileIdx + 1];
+      if (!target || target.startsWith("-")) {
+        this.printLine(color(31, "ctf submit: --file membutuhkan path."));
+        this.showToast("error", "Path file kosong", "Contoh: ctf submit --file /tmp/flag.txt");
+        this.scrollBottom();
+        return;
+      }
+      const abs = this.shell.fs.resolve(target, this.shell.cwd);
+      if (!this.shell.fs.exists(abs)) {
+        this.printLine(color(31, `ctf submit: file '${target}' tidak ditemukan.`));
+        this.showToast("error", "File tidak ditemukan", target);
+        this.scrollBottom();
+        return;
+      }
+      if (!this.shell.canAccessPath(abs, "r")) {
+        this.printLine(color(31, `ctf submit: file '${target}': Permission denied.`));
+        this.showToast("error", "Tidak bisa membaca file", target);
+        this.scrollBottom();
+        return;
+      }
+      const res = this.shell.fs.readFile(abs, "/");
+      candidates = this.extractCtfCandidates(res.content ?? "");
+      if (!candidates.length) {
+        this.printLine(color(31, `ctf submit: tidak ada kandidat MBC{...} di '${target}'.`));
+        this.showToast("error", "Flag tidak ditemukan di file", target);
+        this.scrollBottom();
+        return;
+      }
+    } else {
+      const raw = args.filter((a) => !a.startsWith("-")).join(" ").trim();
+      if (!raw) {
+        this.printLine(color(31, "ctf submit: usage: ctf submit MBC{...} | ctf submit --file <path>"));
+        this.scrollBottom();
+        return;
+      }
+      candidates = [raw];
+    }
+
+    const valid = candidates.filter((c) => /^MBC\{[^}]*\}$/.test(c.trim())).map((c) => c.trim());
+    if (!valid.length) {
+      this.printLine(color(31, "ctf submit: format flag harus MBC{...}."));
+      this.showToast("error", "Format flag salah", "Flag harus diawali MBC{ dan diakhiri }.");
+      this.scrollBottom();
+      return;
+    }
+
+    try {
+      for (const candidate of valid) {
+        const hash = await this.sha256Hex(candidate);
+        const match = CTF_CHALLENGES.find((ch) => ch.flagHash === hash);
+        if (match) {
+          this.solveCtfChallenge(match);
+          return;
+        }
+      }
+    } catch {
+      this.printLine(color(31, "ctf submit: gagal memvalidasi flag (crypto error)."));
+      this.scrollBottom();
+      return;
+    }
+
+    this.printLine("");
+    this.printLine(color(31, "ctf submit: flag tidak cocok dengan challenge mana pun."));
+    this.printLine(color(90, "Coba periksa lagi fragmen/encoding, atau submit lewat file: ctf submit --file <path>"));
+    this.showToast("error", "Flag salah", "Belum cocok dengan challenge mana pun.", 4200);
+    this.scrollBottom();
+  }
+
+  solveCtfChallenge(ch) {
+    if (this.ctfSolved.has(ch.id)) {
+      this.showToast("info", "Sudah solved", `${ch.name} sudah pernah kamu selesaikan.`);
+      this.printLine(color(90, `[ctf] ${ch.name} sudah solved.`));
+      this.scrollBottom();
+      return;
+    }
+    this.ctfSolved.add(ch.id);
+    this.saveCtfSolved();
+    const st = this.ctfStateFor(ch.id);
+    st.status = "done";
+    const total = this.ctfPoints();
+    const max = this.ctfMaxPoints();
+    this.printLine("");
+    this.printLine(`${color(32, "[ctf] SOLVED:")} ${color(1, ch.name)} ${color(90, `(+${ch.points} pts)`)}`);
+    this.printLine(color(90, `Total score: ${total}/${max}`));
+    this.showToast("finish", `Solved: ${ch.name}`, `+${ch.points} poin - total ${total}/${max}.`, 6200);
+    this.scrollBottom();
   }
 
   /* ----------------------------- completion / history ----------------------------- */

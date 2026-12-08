@@ -141,8 +141,10 @@ function requireRepo(sh) {
 function addPaths(sh, repo, targets, state) {
   const list = [];
   const expand = (absPath) => {
+    if (absPath !== repo.root && !absPath.startsWith(repo.root + "/")) return false;
     const res = sh.fs.stat(absPath);
     if (!res) return false;
+    if (!sh.canAccessPath(absPath, "r")) return false;
     if (res.node.type === "dir") {
       for (const entry of sh.fs.list(absPath) || []) expand(entry.path);
     } else {
