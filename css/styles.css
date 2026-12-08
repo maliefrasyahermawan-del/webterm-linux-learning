@@ -572,6 +572,76 @@ body {
 }
 .editor-help b { color: var(--gray-200); }
 
+/* ----------------------------- Toasts ----------------------------- */
+.toast-stack {
+  position: fixed;
+  top: 3.5rem;
+  right: 1rem;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  width: min(23rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: .75rem;
+  background: #16161e;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--cyan-500);
+  border-radius: .5rem;
+  padding: .75rem .875rem;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+  animation: toast-in .22s ease-out;
+  font-size: .8125rem;
+}
+.toast.start { border-left-color: var(--cyan-400); }
+.toast.finish { border-left-color: var(--green-500); }
+.toast.restart { border-left-color: var(--yellow-300); }
+.toast.error { border-left-color: var(--red-400); }
+.toast.info { border-left-color: var(--gray-500); }
+.toast.leaving { animation: toast-out .22s ease-in forwards; }
+.toast-dot {
+  width: .625rem;
+  height: .625rem;
+  border-radius: 999px;
+  margin-top: .3rem;
+  flex: 0 0 auto;
+  background: var(--cyan-400);
+}
+.toast.finish .toast-dot { background: var(--green-500); }
+.toast.restart .toast-dot { background: var(--yellow-300); }
+.toast.error .toast-dot { background: var(--red-400); }
+.toast.info .toast-dot { background: var(--gray-500); }
+.toast-body { flex: 1; min-width: 0; }
+.toast-title { color: #fff; font-weight: 700; font-size: .875rem; line-height: 1.4; }
+.toast-msg { color: var(--gray-400); line-height: 1.55; margin-top: .125rem; overflow-wrap: anywhere; }
+.toast-close {
+  border: 0;
+  background: transparent;
+  color: var(--gray-500);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 1rem;
+  padding: 0 .125rem;
+  line-height: 1;
+}
+.toast-close:hover { color: var(--gray-200); }
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateX(20px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes toast-out {
+  to { opacity: 0; transform: translateX(20px); }
+}
+@media (max-width: 767px) {
+  .toast-stack { top: 5.5rem; left: .75rem; right: .75rem; width: auto; }
+}
+
 /* ----------------------------- Blue screen ----------------------------- */
 .bluescreen {
   position: fixed;

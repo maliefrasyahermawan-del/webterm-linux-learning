@@ -1,6 +1,8 @@
 // In-browser virtual file system. Everything lives in memory and is reset
 // on page reload, so destructive experiments are always safe.
 
+import { EXERCISES, EXERCISE_OVERVIEW } from "./exercises.js";
+
 function now() {
   return new Date();
 }
@@ -406,6 +408,17 @@ export class VirtualFS {
         ].join("\n")
       ),
       ".profile": file(".profile", ["# ~/.profile", "export EDITOR=vim", ""].join("\n")),
+      exercise: dir("exercise", {
+        "instruction.txt": file("instruction.txt", EXERCISE_OVERVIEW),
+        ...Object.fromEntries(
+          EXERCISES.map((ex) => [
+            ex.id,
+            dir(ex.id, {
+              "instruction.txt": file("instruction.txt", ex.instruction),
+            }),
+          ])
+        ),
+      }),
       notes: symlink("notes", "documents/notes.txt"),
     });
 

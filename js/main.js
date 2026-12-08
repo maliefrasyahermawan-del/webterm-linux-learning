@@ -4,6 +4,7 @@ import { VirtualFS } from "./vfs.js";
 import { Sidebar } from "./sidebar.js";
 import { VimEditor } from "./editor.js";
 import { TUTORIALS, getTutorial } from "./tutorials.js";
+import { EXERCISES, getExerciseByDir } from "./exercises.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -42,6 +43,10 @@ class App {
     this.historyDraft = "";
     this.activeTutorial = null;
     this.bsTimer = null;
+    this.toastsEl = $("toasts");
+    this.exerciseState = new Map(
+      EXERCISES.map((ex) => [ex.id, { status: "idle", steps: new Set(), finished: false }])
+    );
 
     this.sidebar = new Sidebar(this.treeEl, {
       fs: this.fs,
@@ -161,7 +166,9 @@ class App {
     if (res.action) {
       this.handleAction(res.action, input, res);
     } else {
-      this.checkMissions({ sh: this.shell, input, fs: this.fs, code: res.code, argv: this.lastArgv() });
+      const ctx = { sh: this.shell, input, fs: this.fs, code: res.code, argv: this.lastArgv(), cwd: this.shell.cwd };
+      this.checkMissions(ctx);
+      this.checkExercise(ctx);
     }
 
     this.renderInput();
@@ -188,6 +195,14 @@ class App {
       this.handleTutorial(action.args);
       return;
     }
+    if (action.type === "exercise") {
+      this.handleExerciseCommand(action.cmd);
+      return;
+    }
+    if (action.type === "exercise-list") {
+      this.handleExerciseList();
+      return;
+    }
     if (action.type === "editor") {
       this.hiddenInput.blur();
       this.editor.start(action.path, action.name);
@@ -196,6 +211,171 @@ class App {
     if (action.type === "exit") {
       return;
     }
+  }
+
+  /* ----------------------------- exercises ----------------------------- */
+
+  stateFor(id) {
+    let state = this.exerciseState.get(id);
+    if (!state) {
+      state = { status: "idle", steps: new Set(), finished: false };
+      this.exerciseState.set(id, state);
+    }
+    return state;
+  }
+
+  showToast(kind, title, msg, duration = 4800) {
+    if (!this.toastsEl) return;
+    const el = document.createElement("div");
+    el.className = `toast ${kind || "info"}`;
+    const dot = document.createElement("span");
+    dot.className = "toast-dot";
+    const body = document.createElement("div");
+    body.className = "toast-body";
+    const t = document.createElement("div");
+    t.className = "toast-title";
+    t.textContent = title;
+    const m = document.createElement("div");
+    m.className = "toast-msg";
+    m.textContent = msg;
+    body.appendChild(t);
+    body.appendChild(m);
+    const close = document.createElement("button");
+    close.className = "toast-close";
+    close.type = "button";
+    close.setAttribute("aria-label", "Tutup");
+    close.textContent = "x";
+    el.appendChild(dot);
+    el.appendChild(body);
+    el.appendChild(close);
+    this.toastsEl.appendChild(el);
+    while (this.toastsEl.children.length > 4) this.toastsEl.firstElementChild.remove();
+    const remove = () => {
+      if (!el.isConnected) return;
+      el.classList.add("leaving");
+      setTimeout(() => el.remove(), 260);
+    };
+    close.addEventListener("click", remove);
+    setTimeout(remove, duration);
+  }
+
+  handleExerciseCommand(cmd) {
+    const ex = getExerciseByDir(this.shell.cwd);
+    if (!ex) {
+      this.showToast(
+        "error",
+        "Belum di folder exercise",
+        `Masuk ke ~/exercise/exercise1 ... exercise5 dulu, lalu jalankan ${cmd}.`
+      );
+      this.printLine(color(31, `[exercise] ${cmd}: masuk ke folder exercise1..exercise5 dulu.`));
+      this.scrollBottom();
+      return;
+    }
+    if (cmd === "start") this.startExercise(ex);
+    else if (cmd === "restart") this.restartExercise(ex);
+  }
+
+  startExercise(ex) {
+    const st = this.stateFor(ex.id);
+    if (st.status === "active") {
+      this.showToast("info", `Exercise ${ex.number} sudah berjalan`, "Kerjakan sub-exercise di instruction.txt, atau jalankan restart untuk mengulang.");
+      this.printLine(color(90, `[exercise] Exercise ${ex.number} sudah berjalan.`));
+      this.scrollBottom();
+      return;
+    }
+    if (st.status === "done") {
+      this.showToast("info", `Exercise ${ex.number} sudah selesai`, "Jalankan restart kalau ingin mencoba lagi.");
+      this.printLine(color(90, `[exercise] Exercise ${ex.number} sudah selesai. Jalankan restart untuk mengulang.`));
+      this.scrollBottom();
+      return;
+    }
+    ex.cleanup(this.fs, this.shell);
+    ex.setup(this.fs, this.shell);
+    st.status = "active";
+    st.steps.clear();
+    st.finished = false;
+    this.updateSidebar();
+    this.printLine("");
+    this.printLine(`${color(36, "[exercise]")} Exercise ${ex.number} dimulai: ${color(1, ex.title)}`);
+    this.printLine(color(90, ex.startNote || "Persiapan selesai."));
+    this.printLine(color(90, "Baca instruction.txt, lalu kerjakan sub-exercise."));
+    this.showToast(
+      "start",
+      `Exercise ${ex.number} dimulai`,
+      `${ex.startNote || "Persiapan selesai."} Cek instruction.txt.`,
+      5600
+    );
+    this.scrollBottom();
+  }
+
+  restartExercise(ex) {
+    const st = this.stateFor(ex.id);
+    ex.cleanup(this.fs, this.shell);
+    st.status = "idle";
+    st.steps.clear();
+    st.finished = false;
+    this.updateSidebar();
+    this.printLine("");
+    this.printLine(`${color(33, "[exercise]")} Exercise ${ex.number} direset.`);
+    this.printLine(color(90, 'Jalankan "start" untuk mencoba lagi.'));
+    this.showToast(
+      "restart",
+      `Exercise ${ex.number} direset`,
+      "File latihan dibersihkan. Jalankan start untuk mencoba lagi.",
+      5600
+    );
+    this.scrollBottom();
+  }
+
+  handleExerciseList() {
+    this.printLine("");
+    this.printLine(color(36, "Exercise permission/chmod:"));
+    for (const ex of EXERCISES) {
+      const st = this.stateFor(ex.id);
+      const badge =
+        st.status === "done"
+          ? color(32, "[SELESAI]")
+          : st.status === "active"
+          ? color(33, "[AKTIF]")
+          : color(90, "[BELUM]");
+      this.printLine(`  ${color(1, ex.id.padEnd(9))} ${badge}  ${ex.title}`);
+    }
+    this.printLine(color(90, "Masuk ke folder exercise, baca instruction.txt, lalu jalankan start."));
+    this.scrollBottom();
+  }
+
+  checkExercise(ctx) {
+    let changed = false;
+    for (const ex of EXERCISES) {
+      const st = this.stateFor(ex.id);
+      if (st.status !== "active") continue;
+      for (const step of ex.steps) {
+        if (st.steps.has(step.id)) continue;
+        let ok = false;
+        try {
+          ok = !!step.check({ ...ctx, fs: this.fs, sh: this.shell, dir: ex.dir, ex });
+        } catch {
+          ok = false;
+        }
+        if (!ok) break;
+        st.steps.add(step.id);
+        this.printLine(`${color(32, "  ✓")} ${color(90, `sub-exercise ${st.steps.size}/${ex.steps.length}:`)} ${step.title}`);
+        changed = true;
+      }
+      if (st.status === "active" && st.steps.size === ex.steps.length) {
+        st.status = "done";
+        this.printLine("");
+        this.printLine(`${color(32, "[exercise]")} Exercise ${ex.number} selesai: ${color(1, ex.title)}`);
+        this.showToast(
+          "finish",
+          `Exercise ${ex.number} selesai!`,
+          "Semua sub-exercise terpenuhi. Jalankan restart untuk mengulang.",
+          6500
+        );
+        changed = true;
+      }
+    }
+    if (changed) this.scrollBottom();
   }
 
   handleTutorial(args) {

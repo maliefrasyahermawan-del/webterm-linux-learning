@@ -382,6 +382,7 @@ const COMMANDS = {
     let code = 0;
     for (const p of rest) {
       const r = sh.fs.mkdir(p, sh.cwd, { parents: f.has("p") });
+      if (r.ok && r.node) r.node.mode = 0o777 & ~sh.umask;
       if (!r.ok) {
         code = 1;
         if (r.error) lines.push(`${col(C.red, "mkdir:")} cannot create directory '${p}': ${r.error}`);
@@ -414,6 +415,7 @@ const COMMANDS = {
       const res = sh.fs.stat(abs, "/");
       if (res) { res.node.mtime = new Date(); continue; }
       const r = sh.fs.writeFile(abs, "", "/");
+      if (r.ok && r.created) r.node.mode = 0o666 & ~sh.umask;
       if (!r.ok) { out.push(`${col(C.red, "touch:")} cannot touch '${p}': ${r.error}`); code = 1; }
     }
     return { out: out.join("\n"), code };
@@ -1185,9 +1187,38 @@ const COMMANDS = {
   },
 
   stat(sh, args) {
+    const cIdx = args.findIndex((a) => a === "-c" || a === "--format");
+    if (cIdx >= 0) {
+      const fmt = args[cIdx + 1] ?? "";
+      const targets = args.filter((a, i) => !a.startsWith("-") && i !== cIdx + 1);
+      if (!targets.length) return { err: "stat: missing operand", code: 1 };
+      const out = [];
+      let code = 0;
+      for (const p of targets) {
+        const res = sh.fs.stat(p, sh.cwd);
+        if (!res) {
+          out.push(`${col(C.red, "stat:")} cannot stat '${p}': No such file or directory`);
+          code = 1;
+          continue;
+        }
+        const n = res.node;
+        const text = fmt
+          .replace(/%%/g, "\u0000")
+          .replace(/%a/g, n.mode.toString(8))
+          .replace(/%A/g, permString(n))
+          .replace(/%n/g, res.path)
+          .replace(/%U/g, n.owner)
+          .replace(/%G/g, n.group)
+          .replace(/%s/g, String(sh.fs.sizeOf(n)))
+          .replace(/%F/g, n.type === "dir" ? "directory" : "regular file")
+          .replace(/\u0000/g, "%");
+        out.push(text);
+      }
+      return { out: out.join("\n"), code };
+    }
     if (!args.length) return { err: "stat: missing operand", code: 1 };
     const out = [];
-    for (const p of args) {
+    for (const p of args.filter((a) => !a.startsWith("-"))) {
       const res = sh.fs.stat(p, sh.cwd);
       if (!res) { out.push(`${col(C.red, "stat:")} cannot stat '${p}': No such file or directory`); continue; }
       const n = res.node;
@@ -1397,7 +1428,7 @@ const COMMANDS = {
       } else {
         let mode = node.mode;
         for (const clause of modeArg.split(",")) {
-          const m = clause.match(/^([ugoa]*)([+=])([rwx]+)$/);
+          const m = clause.match(/^([ugoa]*)([+=-])([rwx]*)$/);
           if (!m) continue;
           const who = m[1] || "a";
           const op = m[2];
@@ -1554,6 +1585,33 @@ const COMMANDS = {
     return { action: { type: "tutorial", args } };
   },
 
+  umask(sh, args) {
+    if (!args.length) return { out: "0" + sh.umask.toString(8).padStart(3, "0") };
+    if (args[0] === "-S") {
+      const m = ~sh.umask & 0o777;
+      const part = (shift) => `${(m >> (shift + 2)) & 1 ? "r" : "-"}${(m >> (shift + 1)) & 1 ? "w" : "-"}${(m >> shift) & 1 ? "x" : "-"}`;
+      return { out: `u=${part(6)},g=${part(3)},o=${part(0)}` };
+    }
+    const val = args[0];
+    if (!/^[0-7]{1,4}$/.test(val)) {
+      return { err: `bash: umask: ${val}: octal number out of range`, code: 1 };
+    }
+    sh.umask = parseInt(val, 8) & 0o777;
+    return { out: "" };
+  },
+
+  start() {
+    return { action: { type: "exercise", cmd: "start" } };
+  },
+
+  restart() {
+    return { action: { type: "exercise", cmd: "restart" } };
+  },
+
+  exercise() {
+    return { action: { type: "exercise-list" } };
+  },
+
   bash(sh, args) {
     const cIdx = args.indexOf("-c");
     if (cIdx >= 0) {
@@ -1590,7 +1648,7 @@ const HELP_TEXT = [
   `  ${col(C.cyan, "Editors")}       vim vi nano less more`,
   `  ${col(C.cyan, "Version ctrl")}  git`,
   `  ${col(C.cyan, "Shell")}         alias export env history clear help man which type source bash`,
-  `  ${col(C.cyan, "Learning")}      tutorial`,
+  `  ${col(C.cyan, "Learning")}      tutorial exercise start restart`,
   "",
   `Type ${col(C.yellow, "help <command>")} or ${col(C.yellow, "man <command>")} for details.`,
   `Type ${col(C.yellow, "tutorial")} to start a guided lesson.`,
@@ -1630,6 +1688,11 @@ const MAN = {
   git: "git — the stupid content tracker\n\nUsage: git <command> [<args>]\nTry: git init, git status, git add ., git commit -m \"msg\", git log --oneline, git branch",
   vim: "vim — Vi IMproved, a programmer's text editor\n\nUsage: vim FILE\nCommands: i insert, Esc normal, :w write, :q quit, :wq write & quit, :q! force quit",
   tutorial: "tutorial — start an interactive learning tutorial\n\nUsage: tutorial [basics|files|git]\nRun `tutorial` with no arguments to list tutorials.",
+  exercise: "exercise — list the permission exercises and their status\n\nUsage: exercise",
+  start: "start — start the exercise in the current exercise folder\n\nUsage: cd ~/exercise/exercise1 && start\nCreates the target file(s) and begins the mission.",
+  restart: "restart — reset the current exercise to its initial state\n\nUsage: cd ~/exercise/exercise1 && restart\nAfter restart, run `start` again to retry.",
+  umask: "umask — set or display the file mode creation mask\n\nUsage: umask [MODE]\nExample: umask 027  -> new files 640, new folders 750",
+  stat: "stat — display file status\n\nUsage: stat [-c FORMAT] FILE...\nFormats: %a octal, %A symbolic, %U owner, %G group, %n name, %s size",
   help: "help — display information about builtin commands\n\nUsage: help [COMMAND]",
   man: "man — an interface to the system reference manuals\n\nUsage: man COMMAND",
   history: "history — display the command history\n\nUsage: history [-c]",
@@ -1789,6 +1852,7 @@ export class Shell {
     this.history = [];
     this.executed = [];
     this.isRoot = false;
+    this.umask = 0o022;
     this.lastExitCode = 0;
     this.stdin = "";
     this.onCommand = null;
@@ -1917,8 +1981,10 @@ export class Shell {
       if (res.err) err += (err && !err.endsWith("\n") ? "\n" : "") + res.err;
       if (stage.redir.out || stage.redir.append) {
         const target = stage.redir.out || stage.redir.append;
-        if (stage.redir.out) this.fs.writeFile(target, res.out ?? "", this.cwd);
-        else this.fs.appendFile(target, res.out ?? "", this.cwd);
+        const written = stage.redir.out
+          ? this.fs.writeFile(target, res.out ?? "", this.cwd)
+          : this.fs.appendFile(target, res.out ?? "", this.cwd);
+        if (written && written.ok && written.created) written.node.mode = 0o666 & ~this.umask;
         stdin = "";
         finalOut = "";
       } else if (isLast) {
