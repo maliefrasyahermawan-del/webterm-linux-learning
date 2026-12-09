@@ -364,7 +364,7 @@ class App {
       this.showToast(
         "error",
         "Belum di folder latihan",
-        `Masuk ke ~/exercise/exercise1 ... atau ~/ctf/<kategori>/chall1 ... dulu, lalu jalankan ${cmd}.`
+        `Pilih folder dari exercise atau ctf list, masuk ke folder itu, lalu jalankan ${cmd}.`
       );
       this.printLine(color(31, `[latihan] ${cmd}: masuk ke folder exercise/ctf dulu.`));
       this.scrollBottom();
@@ -665,7 +665,7 @@ class App {
     if (sub === "start") {
       const ch = this.resolveChallenge(args.slice(1));
       if (!ch) {
-        this.showToast("error", "Pilih challenge dulu", "Masuk ke ~/ctf/<kategori>/challN atau jalankan ctf start 1 (nomor dari daftar ctf).");
+        this.showToast("error", "Pilih challenge dulu", "Lihat folder dan nomor challenge di ctf list, atau jalankan ctf start 1.");
         this.printLine(color(31, "[ctf] masuk ke folder challenge dulu, atau: ctf start 1"));
         this.scrollBottom();
         return;
@@ -714,7 +714,7 @@ class App {
       byCategory.get(category).push(ch);
     }
     for (const [category, list] of byCategory) {
-      this.printLine(color(36, category));
+      this.printLine(color(36, `~/ctf/${category}/`));
       for (const ch of list) {
         const solved = this.ctfSolved.has(ch.id);
         const st = this.ctfStateFor(ch.id);
@@ -729,7 +729,7 @@ class App {
       }
     }
     this.printLine("");
-    this.printLine(color(90, "Masuk ke ~/ctf/<kategori>/challN, baca instruction.txt, lalu jalankan start."));
+    this.printLine(color(90, "Masuk ke folder challenge dari daftar di atas, baca instruction.txt, lalu jalankan start."));
     this.printLine(color(90, "Nomor #N dipakai untuk ctf start N / ctf hint N / ctf reset N dari folder mana saja."));
     this.printLine(color(90, "Submit: ctf submit MBC{...}  atau  ctf submit --file <path>"));
     this.scrollBottom();

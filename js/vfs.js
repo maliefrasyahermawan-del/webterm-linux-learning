@@ -2,7 +2,7 @@
 // on page reload, so destructive experiments are always safe.
 
 import { EXERCISES, EXERCISE_OVERVIEW } from "./exercises.js";
-import { CTF_CHALLENGES, CTF_OVERVIEW, CTF_ROOT } from "./ctf.js";
+import { CTF_CHALLENGES, CTF_OVERVIEW, challengeLabel } from "./ctf.js";
 
 function now() {
   return new Date();
@@ -57,14 +57,14 @@ export function cloneNode(node, name = node.name) {
   return copy;
 }
 
-// ~/ctf/<kategori>_(level)/challN/instruction.txt, disusun dari ch.dir di ctf.js.
 function buildCtfDir() {
-  const ctf = dir("ctf", { "instruction.txt": file("instruction.txt", CTF_OVERVIEW) });
+  const ctf = dir("ctf");
   for (const ch of CTF_CHALLENGES) {
-    const [category, slug] = ch.dir.slice(CTF_ROOT.length + 1).split("/");
+    const [category, slug] = challengeLabel(ch).split("/");
     if (!ctf.children.has(category)) ctf.children.set(category, dir(category));
     ctf.children.get(category).children.set(slug, dir(slug, { "instruction.txt": file("instruction.txt", ch.instruction) }));
   }
+  ctf.children.set("instruction.txt", file("instruction.txt", CTF_OVERVIEW));
   return ctf;
 }
 

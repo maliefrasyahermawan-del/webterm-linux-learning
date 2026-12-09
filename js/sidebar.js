@@ -1,4 +1,6 @@
 // Live file tree rendered from the virtual file system.
+import { CTF_ROOT } from "./ctf.js";
+
 const ICONS = {
   chevron: "M9 5l7 7-7 7",
   folder: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z",
@@ -127,13 +129,15 @@ export class Sidebar {
 
     if (isDir && this.expanded.has(path)) {
       const children = [...node.children.entries()]
-        .map(([name, child]) => ({ name, node: child, path: path === "/" ? "/" + name : path + "/" + name }))
-        .sort((a, b) => {
+        .map(([name, child]) => ({ name, node: child, path: path === "/" ? "/" + name : path + "/" + name }));
+      if (path !== CTF_ROOT) {
+        children.sort((a, b) => {
           const aDir = a.node.type === "dir";
           const bDir = b.node.type === "dir";
           if (aDir !== bDir) return aDir ? -1 : 1;
           return a.name.localeCompare(b.name);
         });
+      }
       for (const child of children) {
         this.renderNode(child.node, child.path, level + 1, cwd);
       }

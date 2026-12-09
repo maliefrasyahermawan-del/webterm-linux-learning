@@ -11,12 +11,12 @@ Six doors left unlocked after everyone went home.
 Flag format (selalu):
      MBC{...}
 
-Struktur folder: ~/ctf/<kategori>_(level)/challN
-Penomoran challN dimulai dari 1 di tiap kategori.
+Challenge dikelompokkan di ~/ctf/easy, ~/ctf/medium, dan ~/ctf/hard.
+Awalan nomor pada nama folder cocok dengan nomor di ctf list.
 
 Cara mulai:
   1. Pilih kategori, lalu masuk ke folder challenge (tekan Tab untuk melengkapi):
-       cd ~/ctf/linuxfilepermission_(easy)/chall1
+       cd ~/ctf/easy/01-shared-folder
   2. Baca cerita dan instruksinya:
        cat instruction.txt
   3. Siapkan target files:
@@ -35,20 +35,8 @@ Command CTF:
   restart              sama seperti ctf reset
   ctf score            lihat skor
 
-Kategori dan challenge:
-  linuxfilepermission_(easy)
-    chall1  the shared folder            Easy    100
-    chall2  the door with no handle      Easy    100
-    chall3  the borrowed key             Easy    100
-    chall4  the lamp left on             Easy    100
-  linuxfilepermission_(medium)
-    chall1  the vending machine is lying Medium  250
-  linuxfilepermission_(hard)
-    chall1  the room where keys sleep    Hard    500
-
 Catatan:
-- Di Linux asli, nama folder berkurung harus dikutip: cd 'linuxfilepermission_(easy)'.
-  Di sini Tab akan melengkapinya.
+- Jalankan ctf list untuk melihat path, status, dan poin tiap challenge.
 - start/restart harus dijalankan di dalam folder challenge.
 - ctf submit bisa dari mana saja.
 - Hint tidak mengurangi poin.
@@ -56,16 +44,6 @@ Catatan:
 - Flag MBC{...} yang muncul di terminal punya tombol copy.
 `;
 
-// Folder = <kategori>_(level)/challN. Id internal challenge1..6 tetap supaya progres solved di localStorage aman.
-const CAT_EASY = "linuxfilepermission_(easy)";
-const CAT_MEDIUM = "linuxfilepermission_(medium)";
-const CAT_HARD = "linuxfilepermission_(hard)";
-const D1 = `${CTF_ROOT}/${CAT_EASY}/chall4`; // the lamp left on: butuh find/tar, jadi challenge terakhir di kategori easy
-const D2 = `${CTF_ROOT}/${CAT_MEDIUM}/chall1`;
-const D3 = `${CTF_ROOT}/${CAT_HARD}/chall1`;
-const D4 = `${CTF_ROOT}/${CAT_EASY}/chall1`;
-const D5 = `${CTF_ROOT}/${CAT_EASY}/chall2`;
-const D6 = `${CTF_ROOT}/${CAT_EASY}/chall3`;
 
 const FLAG1_B64 = "TUJDe2w0bXBfdzRzX3c0cm1fN2YzYTkxfQ==";
 const FLAG2_B64 = "TUJDe2MwZmYzM193NHNfbjB0X3IwMHRfMmM5ZTRhfQ==";
@@ -131,7 +109,7 @@ export const CTF_CHALLENGES = [
     points: 100,
     flagHash: "1d0259e0049253a35f9b2b64bcd2df0fad897274fe85a847969f9a122d454e2e",
     flagData: FLAG1_B64,
-    dir: D1,
+    dir: `${CTF_ROOT}/easy/04-night-backup`,
     startNote: "Backup world-readable dibuat di /srv/backups.",
     instruction: `THE LAMP LEFT ON
 Difficulty: Easy | Points: 100
@@ -208,7 +186,7 @@ atau
     points: 250,
     flagHash: "7f74ab05df6206ffc359303cbbcf42222a015133bd508acb350026362fd31bf7",
     flagData: FLAG2_B64,
-    dir: D2,
+    dir: `${CTF_ROOT}/medium/05-vending-log`,
     startNote: "Folder ~/vending disiapkan: mesin kopi, catatan Steve, dan folder service yang terkunci.",
     instruction: `THE VENDING MACHINE IS LYING
 Difficulty: Medium | Points: 250
@@ -290,7 +268,7 @@ atau
     difficulty: "Hard",
     points: 500,
     flagHash: "7a722bc10078cdfa6f62245a5cb4cc4532285db4e190ec7e9980f37da927452f",
-    dir: D3,
+    dir: `${CTF_ROOT}/hard/06-audit-ledger`,
     startNote: "Ledger Maya di /srv/ledger dan titipan root di ~/ledger-drop disiapkan.",
     instruction: `THE ROOM WHERE KEYS SLEEP
 Difficulty: Hard | Points: 500
@@ -383,7 +361,7 @@ atau
     points: 100,
     flagHash: "29d9548a055d0c3c0f8de658e41a2c3f1848dad95e7fd46b6c5baa2c0471ea89",
     flagData: FLAG4_B64,
-    dir: D4,
+    dir: `${CTF_ROOT}/easy/01-shared-folder`,
     startNote: "Catatan tim dibagikan lewat group finance di /srv/teams.",
     instruction: `THE SHARED FOLDER
 Difficulty: Easy | Points: 100
@@ -437,7 +415,7 @@ atau
     points: 100,
     flagHash: "50d8ee1d3b397fe3088fd3518fde61509a9db2c6a30e559f14553772213f2621",
     flagData: FLAG5_B64,
-    dir: D5,
+    dir: `${CTF_ROOT}/easy/02-locked-door`,
     startNote: "Folder /srv/attic kehilangan hak execute milik owner.",
     instruction: `THE DOOR WITH NO HANDLE
 Difficulty: Easy | Points: 100
@@ -490,7 +468,7 @@ atau
     points: 100,
     flagHash: "cc8f1e451c34c80842cb48746555fa62beb8848f70b2f7bd8b1f47a470d3f064",
     flagData: FLAG6_B64,
-    dir: D6,
+    dir: `${CTF_ROOT}/easy/03-borrowed-key`,
     startNote: "File milik root dikunci di dalam home-mu sendiri.",
     instruction: `THE BORROWED KEY
 Difficulty: Easy | Points: 100
@@ -535,7 +513,7 @@ atau
   },
 ];
 
-// Urut sesuai nomor global (= urutan kategori dan challN).
+// Urut sesuai nomor challenge di daftar dan nama folder.
 CTF_CHALLENGES.sort((a, b) => a.number - b.number);
 
 // id: nomor global 1..6 (lihat `ctf`) atau id internal "challenge1".."challenge6".
@@ -549,7 +527,6 @@ export function getChallengeByDir(dir) {
   return CTF_CHALLENGES.find((c) => d === c.dir || d.startsWith(c.dir + "/")) || null;
 }
 
-// "kategori_(level)/challN", dipakai untuk tampilan daftar.
 export function challengeLabel(ch) {
   return ch.dir.slice(CTF_ROOT.length + 1);
 }
