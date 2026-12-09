@@ -300,6 +300,31 @@ img {
   min-height: 1.5em;
 }
 
+.flag-copy {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: .5rem;
+  padding: 0 .4rem;
+  font-family: inherit;
+  font-size: .75rem;
+  line-height: 1.5;
+  color: var(--cyan-300);
+  background: rgba(0, 210, 239, .1);
+  border: 1px solid rgba(0, 210, 239, .35);
+  border-radius: .25rem;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: background .15s ease, color .15s ease;
+}
+.flag-copy:hover { background: rgba(0, 210, 239, .2); color: #fff; }
+.flag-copy.copied {
+  color: var(--green-400);
+  border-color: rgba(5, 223, 114, .5);
+  background: rgba(5, 223, 114, .12);
+}
+
 .input-line {
   position: relative;
   z-index: 1;

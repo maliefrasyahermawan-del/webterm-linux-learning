@@ -2,7 +2,7 @@
 // on page reload, so destructive experiments are always safe.
 
 import { EXERCISES, EXERCISE_OVERVIEW } from "./exercises.js";
-import { CTF_CHALLENGES, CTF_OVERVIEW } from "./ctf.js";
+import { CTF_CHALLENGES, CTF_OVERVIEW, CTF_ROOT } from "./ctf.js";
 
 function now() {
   return new Date();
@@ -55,6 +55,17 @@ export function cloneNode(node, name = node.name) {
     for (const [k, v] of node.children) copy.children.set(k, cloneNode(v, k));
   }
   return copy;
+}
+
+// ~/ctf/<kategori>_(level)/challN/instruction.txt, disusun dari ch.dir di ctf.js.
+function buildCtfDir() {
+  const ctf = dir("ctf", { "instruction.txt": file("instruction.txt", CTF_OVERVIEW) });
+  for (const ch of CTF_CHALLENGES) {
+    const [category, slug] = ch.dir.slice(CTF_ROOT.length + 1).split("/");
+    if (!ctf.children.has(category)) ctf.children.set(category, dir(category));
+    ctf.children.get(category).children.set(slug, dir(slug, { "instruction.txt": file("instruction.txt", ch.instruction) }));
+  }
+  return ctf;
 }
 
 export class VirtualFS {
@@ -420,17 +431,7 @@ export class VirtualFS {
           ])
         ),
       }),
-      ctf: dir("ctf", {
-        "instruction.txt": file("instruction.txt", CTF_OVERVIEW),
-        ...Object.fromEntries(
-          CTF_CHALLENGES.map((ch) => [
-            ch.id,
-            dir(ch.id, {
-              "instruction.txt": file("instruction.txt", ch.instruction),
-            }),
-          ])
-        ),
-      }),
+      ctf: buildCtfDir(),
       notes: symlink("notes", "documents/notes.txt"),
     });
 

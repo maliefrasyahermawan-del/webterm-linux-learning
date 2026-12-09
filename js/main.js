@@ -5,7 +5,7 @@ import { Sidebar } from "./sidebar.js";
 import { VimEditor } from "./editor.js";
 import { TUTORIALS, getTutorial } from "./tutorials.js";
 import { EXERCISES, getExerciseByDir } from "./exercises.js";
-import { CTF_CHALLENGES, getChallenge, getChallengeByDir } from "./ctf.js";
+import { CTF_CHALLENGES, getChallenge, getChallengeByDir, challengeLabel } from "./ctf.js";
 
 const BLOCK_CLIPBOARD = true; // set to false to allow normal copy/paste again
 const ENABLE_SCREENSHOT_GUARD = true; // best-effort deterrence; real screenshots cannot be blocked
@@ -103,7 +103,81 @@ class App {
     if (line === "") div.textContent = "\u00A0";
     else if (Ansi.has(line)) div.appendChild(Ansi.render(line));
     else div.textContent = line;
+    this.decorateFlagButtons(div, line);
     this.linesEl.appendChild(div);
+  }
+
+  flagTokens(text) {
+    const plain = Ansi.strip(String(text ?? ""));
+    const out = [];
+    for (const token of plain.match(/MBC\{[^}\s]{3,}\}/g) || []) {
+      const inner = token.slice(4, -1);
+      if (/^\.+$/.test(inner)) continue;
+      if (!/[A-Za-z0-9]/.test(inner)) continue;
+      if (!out.includes(token)) out.push(token);
+    }
+    return out;
+  }
+
+  decorateFlagButtons(div, line) {
+    const flags = this.flagTokens(line);
+    for (const flag of flags.slice(0, 3)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "flag-copy";
+      btn.textContent = "copy flag";
+      btn.title = `Copy ${flag}`;
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.copyFlag(flag, btn);
+      });
+      div.appendChild(document.createTextNode("  "));
+      div.appendChild(btn);
+    }
+  }
+
+  async copyFlag(flag, btn) {
+    try {
+      await navigator.clipboard.writeText(flag);
+      this.flashCopied(btn, flag);
+      return;
+    } catch {
+      /* fall back to execCommand below */
+    }
+    this._allowCopy = true;
+    try {
+      const area = document.createElement("textarea");
+      area.value = flag;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "-1000px";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      if (!ok) throw new Error("copy blocked");
+      this.flashCopied(btn, flag);
+    } catch {
+      this.showToast("error", "Gagal copy", `Clipboard diblokir browser. Salin manual: ${flag}`, 4200);
+    } finally {
+      this._allowCopy = false;
+    }
+  }
+
+  flashCopied(btn, flag) {
+    this.showToast("finish", "Flag dicopy", flag, 2600);
+    if (!btn || !btn.isConnected) return;
+    btn.textContent = "copied";
+    btn.classList.add("copied");
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      if (!btn.isConnected) return;
+      btn.textContent = "copy flag";
+      btn.classList.remove("copied");
+    }, 1500);
+    this.focusInput();
   }
 
   print(text) {
@@ -290,7 +364,7 @@ class App {
       this.showToast(
         "error",
         "Belum di folder latihan",
-        `Masuk ke ~/exercise/exercise1 ... atau ~/ctf/challenge1 ... dulu, lalu jalankan ${cmd}.`
+        `Masuk ke ~/exercise/exercise1 ... atau ~/ctf/<kategori>/chall1 ... dulu, lalu jalankan ${cmd}.`
       );
       this.printLine(color(31, `[latihan] ${cmd}: masuk ke folder exercise/ctf dulu.`));
       this.scrollBottom();
@@ -591,7 +665,7 @@ class App {
     if (sub === "start") {
       const ch = this.resolveChallenge(args.slice(1));
       if (!ch) {
-        this.showToast("error", "Pilih challenge dulu", "Masuk ke ~/ctf/challenge1 ... challenge3 atau jalankan ctf start 1.");
+        this.showToast("error", "Pilih challenge dulu", "Masuk ke ~/ctf/<kategori>/challN atau jalankan ctf start 1 (nomor dari daftar ctf).");
         this.printLine(color(31, "[ctf] masuk ke folder challenge dulu, atau: ctf start 1"));
         this.scrollBottom();
         return;
@@ -633,20 +707,30 @@ class App {
     this.printLine(`${color(36, "MBC: After Hours")} ${color(90, "- permission mini CTF")}`);
     this.printLine(color(90, `Score: ${this.ctfPoints()} / ${this.ctfMaxPoints()}`));
     this.printLine("");
+    const byCategory = new Map();
     for (const ch of CTF_CHALLENGES) {
-      const solved = this.ctfSolved.has(ch.id);
-      const st = this.ctfStateFor(ch.id);
-      const badge = solved
-        ? color(32, "[SOLVED]")
-        : st.status === "active"
-        ? color(33, "[ACTIVE]")
-        : color(90, "[IDLE]");
-      this.printLine(
-        `  ${color(1, ch.id)}  ${badge}  ${ch.name} ${color(90, `(${ch.difficulty}, ${ch.points} pts)`)}`
-      );
+      const [category] = challengeLabel(ch).split("/");
+      if (!byCategory.has(category)) byCategory.set(category, []);
+      byCategory.get(category).push(ch);
+    }
+    for (const [category, list] of byCategory) {
+      this.printLine(color(36, category));
+      for (const ch of list) {
+        const solved = this.ctfSolved.has(ch.id);
+        const st = this.ctfStateFor(ch.id);
+        const badge = solved
+          ? color(32, "[SOLVED]")
+          : st.status === "active"
+          ? color(33, "[ACTIVE]")
+          : color(90, "[IDLE]");
+        this.printLine(
+          `  ${color(1, "#" + ch.number)} ${challengeLabel(ch).split("/")[1]}  ${badge}  ${ch.name} ${color(90, `(${ch.difficulty}, ${ch.points} pts)`)}`
+        );
+      }
     }
     this.printLine("");
-    this.printLine(color(90, "Masuk ke ~/ctf/challengeN, baca instruction.txt, lalu jalankan start."));
+    this.printLine(color(90, "Masuk ke ~/ctf/<kategori>/challN, baca instruction.txt, lalu jalankan start."));
+    this.printLine(color(90, "Nomor #N dipakai untuk ctf start N / ctf hint N / ctf reset N dari folder mana saja."));
     this.printLine(color(90, "Submit: ctf submit MBC{...}  atau  ctf submit --file <path>"));
     this.scrollBottom();
   }
@@ -666,12 +750,13 @@ class App {
     this.printLine(color(36, "MBC: After Hours - command"));
     this.printLine("  ctf                  daftar challenge dan skor");
     this.printLine("  ctf score            ringkasan skor");
-    this.printLine("  ctf start [id]       mulai challenge (butuh folder challenge, atau id 1..3)");
+    this.printLine("  ctf start [id]       mulai challenge (butuh folder challenge, atau id 1..6)");
     this.printLine("  ctf hint [id]        hint berikutnya");
     this.printLine("  ctf reset [id]       kembalikan challenge ke awal");
     this.printLine("  ctf submit MBC{...}  submit flag manual");
     this.printLine("  ctf submit --file P  ambil kandidat flag dari file P");
     this.printLine(color(90, "start/restart juga bisa dipakai di dalam folder challenge."));
+    this.printLine(color(90, "Flag MBC{...} yang muncul di terminal punya tombol copy."));
     this.scrollBottom();
   }
 
@@ -839,6 +924,9 @@ class App {
     const max = this.ctfMaxPoints();
     this.printLine("");
     this.printLine(`${color(32, "[ctf] SOLVED:")} ${color(1, ch.name)} ${color(90, `(+${ch.points} pts)`)}`);
+    let solvedFlag = "";
+    try { solvedFlag = atob(ch.flagData); } catch { solvedFlag = ""; }
+    if (solvedFlag) this.printLine(color(90, "Flag: ") + color(1, solvedFlag));
     this.printLine(color(90, `Total score: ${total}/${max}`));
     this.showToast("finish", `Solved: ${ch.name}`, `+${ch.points} poin - total ${total}/${max}.`, 6200);
     this.scrollBottom();
@@ -856,6 +944,9 @@ class App {
     const first = before.slice(0, start).trim() === "";
 
     let candidates = [];
+    // Kandidat hanya menggantikan bagian terakhir (setelah "/"), bukan seluruh path yang sudah diketik.
+    let replStart = start;
+    let typed = word;
     if (first) {
       const names = new Set([...this.shell.commandNames(), ...Object.keys(this.shell.aliases)]);
       candidates = [...names].filter((n) => n.startsWith(word)).sort();
@@ -863,6 +954,8 @@ class App {
       const slash = word.lastIndexOf("/");
       const dirPart = slash >= 0 ? word.slice(0, slash + 1) : "";
       const base = slash >= 0 ? word.slice(slash + 1) : word;
+      replStart = start + dirPart.length;
+      typed = base;
       const dirAbs = this.shell.fs.resolve(dirPart || ".", this.shell.cwd);
       const entries = this.shell.fs.list(dirAbs) || [];
       candidates = entries
@@ -875,7 +968,7 @@ class App {
 
     if (candidates.length === 1) {
       const comp = candidates[0];
-      this.setInput(value.slice(0, start) + comp + value.slice(caret), start + comp.length);
+      this.setInput(value.slice(0, replStart) + comp + value.slice(caret), replStart + comp.length);
       return;
     }
 
@@ -883,8 +976,8 @@ class App {
     for (const c of candidates) {
       while (!c.startsWith(prefix)) prefix = prefix.slice(0, -1);
     }
-    if (prefix.length > word.length) {
-      this.setInput(value.slice(0, start) + prefix + value.slice(caret), start + prefix.length);
+    if (prefix.length > typed.length) {
+      this.setInput(value.slice(0, replStart) + prefix + value.slice(caret), replStart + prefix.length);
     } else {
       this.printLine(color(90, candidates.join("  ")));
       this.scrollBottom();
@@ -1243,6 +1336,7 @@ class App {
     if (!BLOCK_CLIPBOARD) return;
 
     const blockAndNotify = (e) => {
+      if (this._allowCopy) return;
       e.preventDefault();
       if (e.stopPropagation) e.stopPropagation();
       this.notifyClipboardBlocked();
